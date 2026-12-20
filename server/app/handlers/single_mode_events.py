@@ -909,15 +909,7 @@ def duel_icon(chara_info: dict, stat_index: int, versus_level: int) -> int:
 
 
 def _duel_won(chara_info: dict, stat_index: int, versus_level: int) -> bool:
-    """Contest the player's dueled stat against Happy Meek's at this level.
-
-    Odds-based, not a hard threshold: p = player/(player+meek), so equal
-    stats is a coin flip and being behind still leaves a real chance (and
-    being ahead isn't a certainty). The old `player >= meek` gate made the
-    FIRST duel unwinnable in practice -- it wants ~250 in the chosen stat on
-    a turn where a trainee has ~180-220, so every early duel was a scripted
-    loss (live-reported: 'extremely difficult to win... only ever won once
-    bc i went back in turns'). Clamped so no duel is ever hopeless or free."""
+    """Roll once using the same existing probability function as the icon."""
     return random.random() < duel_win_probability(chara_info, stat_index, versus_level)
 
 

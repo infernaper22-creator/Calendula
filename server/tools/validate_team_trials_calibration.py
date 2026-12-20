@@ -107,7 +107,7 @@ class CalibrationTests(unittest.TestCase):
                 self.assertEqual(loan["limit_break_count"],4)
 
     def test_checkpoint_resume(self):
-        def fake_team(scenario, now, rng, cohort, index, progress):
+        def fake_team(scenario, now, rng, cohort, index, progress, partial=None, save_partial=None):
             return {"ep":10000+index,"roster":[{"rank_score":10000+index}]*15,
                     "viewer":str(-index-1),"slots":[],"cards":[]}
         with tempfile.TemporaryDirectory() as d:

@@ -1,0 +1,71 @@
+[
+  {
+    "path": "server/race_exact_rs/src/simulator.rs",
+    "before_sha256": "c94e75b1015c2cd4bf3d0a5b8c20022bb376167912213094c60307d5c7c86155",
+    "after_sha256": "be8f2dce8a357f181f170a06970a38001a702dc0b7545ea127bb13a0ffccde95",
+    "edits": [
+      [
+        8641,
+        8641,
+        "        for (i,h) in input.horses.iter().enumerate() {\n",
+        "        for (i,h) in input.horses.iter_mut().enumerate() {\n"
+      ],
+      [
+        8887,
+        8891,
+        "",
+        "            normalize_skill_refs(&mut h.skill_array)\n                .map_err(|e|format!(\"runner gate {}: {e}\",h.frame_order))?;\n"
+      ],
+      [
+        183200,
+        183333,
+        "",
+        "// Each runner/skill/detail has one owner identifier and one activation state.\n// Duplicate identical records would otherwise share an owner and apply twice.\n// Conflicting levels cannot be resolved without inventing inventory state.\nfn normalize_skill_refs(skills:&mut Vec<crate::data::SkillRef>)->Result<(),String> {\n    let mut seen=HashMap::new();\n    for skill in skills.iter() {\n        if let Some(level)=seen.insert(skill.skill_id,skill.level) {\n            if level!=skill.level {return Err(format!(\"conflicting levels for skill {}\",skill.skill_id));}\n        }\n    }\n    seen.clear();\n    skills.retain(|skill|seen.insert(skill.skill_id,skill.level).is_none());\n    Ok(())\n}\n\n#[cfg(test)]\nmod input_skill_tests {\n    use super::*;\n    use crate::data::SkillRef;\n    fn skill(id:i32,level:i32)->SkillRef {SkillRef {skill_id:id,level}}\n    #[test]\n    fn repeated_identical_skill_records_preserve_first_occurrence() {\n        let mut skills=vec![skill(9,1),skill(3,2),skill(9,1),skill(7,1),skill(3,2)];\n        normalize_skill_refs(&mut skills).unwrap();\n        assert_eq!(skills.iter().map(|s|(s.skill_id,s.level)).collect::<Vec<_>>(),vec![(9,1),(3,2),(7,1)]);\n    }\n    #[test]\n    fn conflicting_skill_levels_are_rejected_without_partial_mutation() {\n        let mut skills=vec![skill(9,1),skill(9,2),skill(3,1)];\n        assert!(normalize_skill_refs(&mut skills).is_err());\n        assert_eq!(skills.len(),3);\n        assert_eq!(skills[1].level,2);\n    }\n}\n\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/race_exact_rs/src/triggers.rs",
+    "before_sha256": "4d59048d76296118a41ac5c66e5c0276ca9db475dbb8641d5c1862c32bd7ed1a",
+    "after_sha256": "0d90de181b231537bd89325439d64f36ba03df7bc05aa489ac9f881ed9a62736",
+    "edits": [
+      [
+        765,
+        765,
+        "",
+        "// Fail closed for malformed comparisons. In particular a bad RHS must not\n// become zero, or create a random window for an invalid condition.\nfn parse_token(token:&str)->Option<(&str,&str,i32)> {\n    let (name,op,rhs)=[\"==\",\"!=\",\">=\",\"<=\",\">\",\"<\"].iter()\n        .find_map(|op|token.split_once(op).map(|(n,v)|(n,*op,v)))?;\n    if name.is_empty() || !name.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'_') {\n        return None;\n    }\n    Some((name,op,rhs.parse::<i32>().ok()?))\n}\n"
+      ],
+      [
+        933,
+        1418,
+        "        let parsed=[\"==\",\"!=\",\">=\",\"<=\",\">\",\"<\"].iter().find_map(|op|token.split_once(op).map(|(n,v)|(n,*op,v)));\n        let (n,op,rhs)=parsed.unwrap_or((\"invalid\",\"==\",\"0\"));\n        let v=rhs.parse().unwrap_or(0);\n",
+        "        let (n,op,v)=parse_token(token).unwrap_or((\"invalid\",\"==\",0));\n"
+      ],
+      [
+        6904,
+        7243,
+        "            let ok=if t.randomized {t.windows.iter().any(|(a,b)|*a<=distance && distance<=*b)}\n",
+        "            let ok=if t.name==\"invalid\" {unsupported.insert(\"trigger:invalid\".into());false}\n                else if t.randomized {t.windows.iter().any(|(a,b)|*a<=distance && distance<=*b)}\n"
+      ],
+      [
+        7880,
+        8314,
+        "",
+        "\n#[cfg(test)]\nmod syntax_tests {\n    use super::*;\n    use std::collections::BTreeSet;\n    fn course()->Course {\n        Course {id:1,distance:1200.0,ground:1,turn:1,lane_max:1.0,\n            master:serde_json::Value::Null,events:vec![],corners:vec![],straights:vec![],\n            slopes:vec![],first_move:0.0,empty_in_move:false}\n    }\n    #[test]\n    fn malformed_rhs_is_not_zero_and_does_not_consume_randomness() {\n        let c=course();\n        let mut r=RaceRandom::new(1,false);\n        let mut u=BTreeSet::new();\n        for token in [\"speed==oops\",\"phase_random==oops\",\"random_lot==2147483648\",\"speed===0\",\"==0\",\"0\"] {\n            let before=r.calls();\n            let mut cond=build(token,&c,&mut r,\"test\");\n            assert_eq!(r.calls(),before);\n            assert!(!evaluate(&mut cond,0.0,&|_,_|Some(0.0),&mut u));\n        }\n        assert!(u.contains(\"trigger:invalid\"));\n    }\n    #[test]\n    fn valid_comparisons_and_alternative_groups_remain_usable() {\n        let c=course();\n        let mut r=RaceRandom::new(1,false);\n        let mut cond=build(\"speed==oops@speed>=-1&speed!=2\",&c,&mut r,\"test\");\n        assert!(evaluate(&mut cond,0.0,&|_,_|Some(0.0),&mut BTreeSet::new()));\n        assert_eq!(parse_token(\"speed<=42\"),Some((\"speed\",\"<=\",42)));\n        assert_eq!(parse_token(\"speed==+1\"),Some((\"speed\",\"==\",1)));\n        assert_eq!(r.calls(),0);\n    }\n}\n"
+      ]
+    ]
+  },
+  {
+    "path": "tools/audit_race_diagnostics.py",
+    "before_sha256": "4c4c37f94b7ed00f235b5388c729f9c9532f87cd066b272e32843dc841197e6e",
+    "after_sha256": "403c26497789dd0178640f830625e6b64311c04876e2de7e26ca972c10a00317",
+    "edits": [
+      [
+        2580,
+        2580,
+        "    return {\"matches_audited_source\": observed in (SOURCE_HASHES, maintenance, integrity),\n",
+        "    input_fix = dict(integrity)\n    input_fix[\"simulator.rs\"] = \"9c9b6cc995c84c9c545f49dc6bf05ea8a50e5d6835a86de60f36bc4f2c6389c5\"\n    return {\"matches_audited_source\": observed in (SOURCE_HASHES, maintenance, integrity, input_fix),\n"
+      ]
+    ]
+  }
+]

@@ -445,6 +445,16 @@ def main() -> None:
     ensure_engines()
     setup_game(args.region, info)
     os.environ["UMA_REGION"] = args.region
+    step("Local database and configuration preflight")
+    from local_preflight import check
+    import sqlite3
+    try:
+        report = check(args.region, Path(os.environ["MASTER_MDB_PATH"]))
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        die(f"Local preflight failed: {exc}")
+    say(f"  SQLite OK; {report['database']['tables']} tables; configured resource version: "
+        f"{report['config']['resource_version']}")
+    say("  Local integrity only: confirm the selected region and client version independently.")
     refresh_private_master(args.region)
     start(args.region, info, key, cert, args.reload, not (args.no_admin or args.reload))
 

@@ -12,12 +12,20 @@ fn opt(name:&str)->bool {std::env::var(name).is_ok_and(|v|v=="1")}
 fn lot(r:&mut RaceRandom,lo:f32,hi:f32,tag:&str)->(f32,f32) {
     let x=r.float_range(lo,(hi-10.0).max(lo),&||tag.into());if std::env::var("RX_LOTDBG").is_ok() {eprintln!("LOT {tag} {lo} {hi} {x}");}(x,x+10.0)
 }
+// Fail closed for malformed comparisons. In particular a bad RHS must not
+// become zero, or create a random window for an invalid condition.
+fn parse_token(token:&str)->Option<(&str,&str,i32)> {
+    let (name,op,rhs)=["==","!=",">=","<=",">","<"].iter()
+        .find_map(|op|token.split_once(op).map(|(n,v)|(n,*op,v)))?;
+    if name.is_empty() || !name.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'_') {
+        return None;
+    }
+    Some((name,op,rhs.parse::<i32>().ok()?))
+}
 pub fn build(text:&str,c:&Course,r:&mut RaceRandom,tag:&str)->Condition {
     if text.is_empty() {return vec![];}
     text.split('@').map(|g|g.split('&').map(|token| {
-        let parsed=["==","!=",">=","<=",">","<"].iter().find_map(|op|token.split_once(op).map(|(n,v)|(n,*op,v)));
-        let (n,op,rhs)=parsed.unwrap_or(("invalid","==","0"));
-        let v=rhs.parse().unwrap_or(0);
+        let (n,op,v)=parse_token(token).unwrap_or(("invalid","==",0));
         let mut t=Trigger {name:n.into(),op:op.into(),rhs:v,windows:vec![],randomized:false,lot:None,previous:false,prev_count:0,this_count:0};
         match n {
             "corner_random"=>{t.randomized=true;if let Some(s)=c.corner(v) {t.windows.push(lot(r,s.start,s.end,tag));}},
@@ -110,7 +118,8 @@ pub fn evaluate(c:&mut Condition,distance:f32,query:&impl Fn(&str,i32)->Option<f
     for group in c {
         let mut all=true;
         for t in group {
-            let ok=if t.randomized {t.windows.iter().any(|(a,b)|*a<=distance && distance<=*b)}
+            let ok=if t.name=="invalid" {unsupported.insert("trigger:invalid".into());false}
+                else if t.randomized {t.windows.iter().any(|(a,b)|*a<=distance && distance<=*b)}
                 else if let Some(lot)=t.lot {lot}
                 else if let Some(v)=query(&t.name,t.rhs) {
                     if t.name=="is_activate_any_skill" {
@@ -127,4 +136,38 @@ pub fn evaluate(c:&mut Condition,distance:f32,query:&impl Fn(&str,i32)->Option<f
             all &= ok;
         } any |= all;
     } any
+}
+
+#[cfg(test)]
+mod syntax_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    fn course()->Course {
+        Course {id:1,distance:1200.0,ground:1,turn:1,lane_max:1.0,
+            master:serde_json::Value::Null,events:vec![],corners:vec![],straights:vec![],
+            slopes:vec![],first_move:0.0,empty_in_move:false}
+    }
+    #[test]
+    fn malformed_rhs_is_not_zero_and_does_not_consume_randomness() {
+        let c=course();
+        let mut r=RaceRandom::new(1,false);
+        let mut u=BTreeSet::new();
+        for token in ["speed==oops","phase_random==oops","random_lot==2147483648","speed===0","==0","0"] {
+            let before=r.calls();
+            let mut cond=build(token,&c,&mut r,"test");
+            assert_eq!(r.calls(),before);
+            assert!(!evaluate(&mut cond,0.0,&|_,_|Some(0.0),&mut u));
+        }
+        assert!(u.contains("trigger:invalid"));
+    }
+    #[test]
+    fn valid_comparisons_and_alternative_groups_remain_usable() {
+        let c=course();
+        let mut r=RaceRandom::new(1,false);
+        let mut cond=build("speed==oops@speed>=-1&speed!=2",&c,&mut r,"test");
+        assert!(evaluate(&mut cond,0.0,&|_,_|Some(0.0),&mut BTreeSet::new()));
+        assert_eq!(parse_token("speed<=42"),Some(("speed","<=",42)));
+        assert_eq!(parse_token("speed==+1"),Some(("speed","==",1)));
+        assert_eq!(r.calls(),0);
+    }
 }

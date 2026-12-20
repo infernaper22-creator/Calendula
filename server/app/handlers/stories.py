@@ -108,7 +108,7 @@ def _extract_ids(entries) -> list:
             v = e.get("id", e.get("home_story_trigger_id", e.get("episode_id")))
         else:
             v = e
-        if isinstance(v, int):
+        if type(v) is int and v > 0:
             ids.append(v)
     return ids
 
@@ -234,13 +234,18 @@ def _grant_reward(full_state: dict, category: int, reward_id: int, num: int,
         return []
     if category == _JEWEL_CATEGORY:
         wallet = _wallet(full_state)
-        wallet["fcoin"] = (wallet.get("fcoin") or 0) + num
+        before = wallet.get("fcoin") or 0
+        num = max(0, min(num, 2147483647 - before))
+        wallet["fcoin"] = before + num
         summary["add_fcoin"] += num
     elif category == _HONOR_CATEGORY:
         from . import user_profile  # lazy: avoids a top-level import cycle
-        if viewer_id and user_profile.grant_honor(viewer_id, reward_id):
+        if (viewer_id and master_data.query_one("SELECT id FROM honor_data WHERE id=?", (reward_id,))
+                and user_profile._grant_honor_in_state(user_profile._honor_state(full_state, viewer_id), reward_id)):
             summary.setdefault("add_honor_list", []).append(
                 {"honor_id": reward_id, "create_time": time.strftime("%Y-%m-%d %H:%M:%S")})
+        else:
+            return []
     else:
         shop._grant(full_state,
                     {"change_item_category": category, "change_item_id": reward_id,
@@ -258,6 +263,8 @@ def handle_first_clear(payload: dict) -> dict:
     reward is one-time -- a repeat claim succeeds with nothing in it."""
     viewer_id = payload["viewer_id"]
     episode_id = payload.get("episode_id")
+    if type(episode_id) is not int or episode_id <= 0:
+        return _refuse()
     row = master_data.query_one(
         "SELECT * FROM chara_story_data WHERE id=?", (episode_id,))
     if row is None:
@@ -296,7 +303,7 @@ def add_home_stories(full_state: dict, ids) -> None:
     home_story_data_array and the talk gallery, which track 1:1 in every
     capture. For the other ways a home story arrives (note/* sync arrays,
     gallery keys) so they survive the next login like read_info's own."""
-    ids = {i for i in ids if isinstance(i, int)}
+    ids = {i for i in ids if type(i) is int and i > 0}
     if not ids:
         return
     read = _story_state(full_state).setdefault("read_info", {})
@@ -363,6 +370,8 @@ def clear_main_story(full_state: dict, episode_id: int, summary: dict, viewer_id
     (endpoint should refuse 205); ok True with an empty reward_array = it
     was already cleared (success, nothing granted again).
     """
+    if type(episode_id) is not int or episode_id <= 0:
+        return False, []
     row = master_data.query_one(
         "SELECT * FROM main_story_data WHERE id=?", (episode_id,))
     if row is None:
@@ -424,6 +433,8 @@ def handle_main_story_first_clear(payload: dict) -> dict:
 def handle_story_event_story_clear(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     episode_id = payload.get("episode_id")
+    if type(episode_id) is not int or episode_id <= 0:
+        return _refuse()
     row = master_data.query_one(
         "SELECT * FROM story_event_story_data WHERE id=?", (episode_id,))
     if row is None:
@@ -503,6 +514,8 @@ def handle_extra_story_first_clear(payload: dict) -> dict:
     reward is one-time, and a repeat claim succeeds with nothing in it."""
     viewer_id = payload["viewer_id"]
     episode_id = payload.get("episode_id")
+    if type(episode_id) is not int or episode_id <= 0:
+        return _refuse()
     row = master_data.query_one(
         "SELECT * FROM story_extra_story_data WHERE id=?", (episode_id,))
     if row is None:

@@ -467,7 +467,7 @@ def handle_save_partner(payload: dict) -> dict:
     me = str(viewer_id)
     target = payload.get("target_viewer_id")
     tid = payload.get("target_trained_chara_id")
-    if not target or not tid:
+    if not target or type(tid) is not int or tid <= 0 or str(target) == me:
         return _refuse()
 
     roster = (state_store.all_states_for_key(trained_chara.ROSTER_KEY,
@@ -486,6 +486,8 @@ def handle_save_partner(payload: dict) -> dict:
     st["partners"] = [p for p in st["partners"]
                       if p["chara"].get("trained_chara_id") != tid]
     st["partners"].append({"chara": copy.deepcopy(chara), "owner": owner})
+    from .. import activity_receipts
+    activity_receipts.record(full_state, viewer_id, target, "invitation", tid)
     state_store.save_state(viewer_id, full_state)
     return _ok({"add_partner_info": copy.deepcopy(chara),
                 "practice_partner_owner_info": owner})

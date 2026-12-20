@@ -348,6 +348,29 @@ def card_events_for_trainee(trainee_card_id: int) -> dict:
     return {k: v for k, v in merged.items() if k not in _RESERVED_EVENT_KEYS}
 
 
+def costume_event_eligible(event: dict, title: str, trainee_card_id: int,
+                           rarity: int | None) -> bool:
+    """Apply the local outfit unlock requirement to explicitly tagged events.
+
+    Some cached entries omit their section, so inspect the corresponding
+    local record as well. Unknown sections are not guessed by title or ID.
+    """
+    _load()
+    key = _norm(title)
+    own = (_CHARA_INDEX.get(str(trainee_card_id)) or {}).get(key) or {}
+    cached = (gametora.load_cached("chara", trainee_card_id) or {}).get(key) or {}
+    costume_sections = {"costume_events", "version"}
+    if not any(row.get("section") in costume_sections for row in (event, own, cached)):
+        return True
+    # A fallback from another card is not evidence that the actual card owns it.
+    if not own and not cached:
+        return False
+    try:
+        return int(rarity or 0) >= 3
+    except (ValueError, TypeError):
+        return False
+
+
 def special_event_stats(trainee_card_id: int) -> dict:
     """Per-trainee stat codes for the SHARED 'Special Events', straight off the
     trainee's GameTora page: {'nyear': 'st', 'dance': ['st', 'in']}.

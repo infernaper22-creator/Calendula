@@ -9,6 +9,44 @@ use std::collections::HashMap;
 /// Floats are read from their float32 bit pattern, never re-rounded from decimal.
 pub struct Tree<'a>(pub &'a Value);
 
+// Addresses identify immutable subtrees only for the lifetime of a single
+// simulator operation. Outside that scope, Tree::f parses directly.
+type FloatCache = HashMap<usize, HashMap<String, f32>>;
+thread_local! {
+    static FLOAT_CACHE: std::cell::RefCell<Option<FloatCache>> = const { std::cell::RefCell::new(None) };
+}
+pub(crate) struct ParamCacheScope {
+    previous: Option<FloatCache>,
+    // The guard must be dropped on the thread that installed the cache.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl ParamCacheScope {
+    pub(crate) fn new() -> Self {
+        let previous = FLOAT_CACHE.with(|c| c.replace(Some(HashMap::new())));
+        Self { previous, _thread: std::marker::PhantomData }
+    }
+}
+impl Drop for ParamCacheScope {
+    fn drop(&mut self) {
+        FLOAT_CACHE.with(|c| { c.replace(self.previous.take()); });
+    }
+}
+
+/// Checked float decoding for external geometry/course data.
+pub(crate) fn finite_f32(v: &Value) -> Result<f32, String> {
+    let n = match v {
+        Value::Object(m) if m.contains_key("float32_hex") => {
+            let h = m["float32_hex"].as_str().ok_or("float32_hex is not a string")?;
+            f32::from_bits(u32::from_str_radix(h.trim_start_matches("0x"), 16)
+                .map_err(|_| "invalid float32_hex")?)
+        }
+        Value::Number(n) => n.as_f64().ok_or("invalid numeric value")? as f32,
+        _ => return Err("not a float".into()),
+    };
+    if !n.is_finite() { return Err("non-finite float".into()); }
+    Ok(n)
+}
+
 pub fn f32_of(v: &Value) -> f32 {
     match v {
         Value::Object(m) if m.contains_key("float32_hex") => {
@@ -38,13 +76,15 @@ impl<'a> Tree<'a> {
         v
     }
     pub fn f(&self, path: &str) -> f32 {
-        // Memoised per thread: the dotted walk and hex parse dominated batch runtime.
-        // Keyed by tree root, then by path; lookups borrow the path (no allocation).
-        thread_local!(static CACHE: std::cell::RefCell<HashMap<usize, HashMap<String, f32>>> = Default::default());
         let root = self.0 as *const Value as usize;
-        if let Some(v) = CACHE.with(|c| c.borrow().get(&root).and_then(|m| m.get(path)).copied()) { return v; }
+        if let Some(v) = FLOAT_CACHE.with(|c| c.borrow().as_ref()
+            .and_then(|m| m.get(&root)).and_then(|m| m.get(path)).copied()) { return v; }
         let v = f32_of(self.get(path));
-        CACHE.with(|c| c.borrow_mut().entry(root).or_default().insert(path.to_string(), v));
+        FLOAT_CACHE.with(|c| {
+            if let Some(cache) = c.borrow_mut().as_mut() {
+                cache.entry(root).or_default().insert(path.to_string(), v);
+            }
+        });
         v
     }
     pub fn i(&self, path: &str) -> i32 {
@@ -221,5 +261,46 @@ impl RaceIn {
     pub fn load(path: &str) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
         serde_json::from_slice(&bytes).map_err(|e| format!("{path}: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unscoped_tree_does_not_reuse_value_at_same_address() {
+        let mut v = Box::new(json!({"speed":1.0}));
+        let address = &*v as *const Value;
+        assert_eq!(Tree(&v).f("speed"),1.0);
+        *v = json!({"speed":2.0});
+        assert_eq!(&*v as *const Value,address);
+        assert_eq!(Tree(&v).f("speed"),2.0);
+    }
+
+    #[test]
+    fn cache_does_not_leak_between_simulations_or_regions() {
+        let mut v = Box::new(json!({"speed":1.0}));
+        {
+            let _scope = ParamCacheScope::new();
+            assert_eq!(Tree(&v).f("speed"),1.0);
+            assert_eq!(Tree(&v).f("speed"),1.0);
+        }
+        *v = json!({"speed":2.0});
+        {
+            let _scope = ParamCacheScope::new();
+            assert_eq!(Tree(&v).f("speed"),2.0);
+        }
+        assert!(FLOAT_CACHE.with(|c| c.borrow().is_none()));
+    }
+
+    #[test]
+    fn finite_float_rejects_bad_bits_and_overflow() {
+        for v in [json!({"float32_hex":"7f800000"}),json!({"float32_hex":"7fc00000"}),
+                  json!({"float32_hex":"invalid"}),json!({"float32_hex":3}),json!(1e100),Value::Null] {
+            assert!(finite_f32(&v).is_err());
+        }
+        assert_eq!(finite_f32(&json!({"float32_hex":"3f800000"})).unwrap(),1.0);
     }
 }

@@ -74,7 +74,6 @@ presents.py/shop.py.
 
 from __future__ import annotations
 
-import functools
 import time
 
 from .. import master_data
@@ -143,23 +142,32 @@ def _active_row(now_ts: int):
     return None
 
 
-@functools.lru_cache(maxsize=256)
+@master_data.context_cache(maxsize=256)
 def _chara_row(campaign_id: int, chara_id: int):
     return master_data.query_one(
         "SELECT * FROM campaign_walking_chara WHERE campaign_id=? AND chara_id=?",
         (campaign_id, chara_id))
 
 
-@functools.lru_cache(maxsize=256)
+@master_data.context_cache(maxsize=256)
 def _location_row(location_id: int):
     return master_data.query_one(
         "SELECT * FROM campaign_walking_location WHERE id=?", (location_id,))
 
 
-@functools.lru_cache(maxsize=256)
+@master_data.context_cache(maxsize=256)
 def _reward_row(reward_id: int):
     return master_data.query_one(
         "SELECT * FROM campaign_walking_reward_set WHERE id=?", (reward_id,))
+
+
+def eligible_location_ids(campaign_id: int, chara_id: int) -> tuple[int, ...]:
+    """Only locations actually present in the selected local catalog."""
+    row = _chara_row(campaign_id, chara_id)
+    if row is None:
+        return ()
+    ids = (row["location_1"], row["location_2"], row["location_3"])
+    return tuple(dict.fromkeys(lid for lid in ids if lid and _location_row(lid) is not None))
 
 
 # --------------------------------------------------------------- state
@@ -291,9 +299,7 @@ def handle_go_walking(payload: dict) -> dict:
     location_id = payload.get("location_id")
     reward_id = payload.get("reward_id")
 
-    chara = _chara_row(row["campaign_id"], chara_id)
-    if chara is None or location_id not in (
-            chara["location_1"], chara["location_2"], chara["location_3"]):
+    if location_id not in eligible_location_ids(row["campaign_id"], chara_id):
         return _refuse()
     loc = _location_row(location_id)
     reward = _reward_row(reward_id)

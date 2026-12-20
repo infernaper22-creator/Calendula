@@ -6,7 +6,7 @@ Designed to run before server/launcher.py. It never edits accounts/configuration
 or Python sources. It refuses incompatible SQLite schemas and keeps backups.
 """
 from __future__ import annotations
-import argparse, hashlib, logging, os, re, shutil, sqlite3, subprocess, sys, time
+import argparse, hashlib, logging, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, uuid
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -103,14 +103,17 @@ def schema(path: Path) -> dict:
             "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
 
 
-def wait_stable(path: Path, observations=3, delay=2.0):
+def wait_stable(path: Path, observations=3, delay=2.0, timeout=60.0):
     previous, stable = None, 0
+    deadline = time.monotonic() + timeout
     while stable < observations:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("La base de origen no se estabilizó dentro del plazo.")
         if not path.is_file(): raise RuntimeError(f"No se encuentra la base de Steam: {path}")
         st = path.stat(); current = (st.st_size, st.st_mtime_ns)
         stable = stable + 1 if current == previous else 0
         previous = current
-        if stable < observations: time.sleep(delay)
+        if stable < observations: time.sleep(min(delay, max(0, deadline - time.monotonic())))
 
 
 def clear_negative_icon_cache() -> int:
@@ -123,12 +126,37 @@ def clear_negative_icon_cache() -> int:
     return removed
 
 
+def _reject_sidecars(source: Path):
+    # A standalone byte copy is not a snapshot of a database with live
+    # transactions in a SQLite sidecar file.
+    for suffix in ("-wal", "-journal"):
+        sidecar = source.with_name(source.name + suffix)
+        if sidecar.exists() and sidecar.stat().st_size:
+            raise RuntimeError(f"Base con transacción pendiente: {sidecar.name}. Cierra el proceso escritor.")
+
+
 def apply(source: Path, target: Path = TARGET) -> bool:
     source, target = source.resolve(), target.resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock = target.with_name(target.name + ".sync.lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise RuntimeError("Otra sincronización está activa. Si se interrumpió, comprueba los procesos antes de retirar el bloqueo.") from exc
+    try:
+        os.close(fd)
+        return _apply_locked(source, target)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _apply_locked(source: Path, target: Path) -> bool:
     if source == target: raise RuntimeError("Origen y destino son la misma base; no se modificará Steam.")
     log.info("Origen Steam: %s", source)
     log.info("Destino servidor: %s", target)
     wait_stable(source)
+    _reject_sidecars(source)
+    _reject_sidecars(target)
     new_hash = sha256(source)
     if target.is_file() and sha256(target) == new_hash:
         log.info("La base del servidor ya coincide con Steam; no hay cambios.")
@@ -149,16 +177,21 @@ def apply(source: Path, target: Path = TARGET) -> bool:
             for k in changed[:20]: log.error("  definición modificada: %s", k)
             raise RuntimeError("El esquema nuevo requiere revisar compatibilidad del código antes de aplicarlo.")
     target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(target.name + ".incoming")
+    fd, filename = tempfile.mkstemp(prefix=target.name + ".", suffix=".incoming", dir=target.parent)
+    os.close(fd)
+    temp = Path(filename)
     try:
         shutil.copy2(source, temp)
         validate(temp)
-        if sha256(temp) != new_hash: raise RuntimeError("La copia temporal no coincide con la base Steam.")
+        _reject_sidecars(source)
+        if sha256(temp) != new_hash or sha256(source) != new_hash:
+            raise RuntimeError("La base de origen cambió durante la copia; no se reemplazará el destino.")
         if target.is_file():
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup = target.with_name(f"{target.stem}.backup_{stamp}{target.suffix}")
+            backup = target.with_name(f"{target.stem}.backup_{stamp}_{uuid.uuid4().hex[:8]}{target.suffix}")
             shutil.copy2(target, backup)
             log.info("Backup creado: %s", backup)
+        _reject_sidecars(target)
         os.replace(temp, target)
         cleared = clear_negative_icon_cache()
         log.info("master.mdb actualizada correctamente.")

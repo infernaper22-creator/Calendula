@@ -347,6 +347,10 @@ def _prepare_start(payload):
                  viewer_id, bool(existing_run.get("simulation_complete")))
         return _progress_response(viewer_id, existing_run)
 
+    # Never convert a manual Career (or an orphaned checkpoint) into an
+    # automatic job. Only the exact existing idle job may be resumed above.
+    if isinstance(existing_career, dict) or isinstance(existing_run, dict):
+        return _refuse()
     if not idle_jobs.can_accept():
         return _refuse()
     started = single_mode_team.handle_start({"viewer_id": viewer_id, "start_chara": start_chara})

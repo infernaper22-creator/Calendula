@@ -24,7 +24,8 @@ from __future__ import annotations
 import time
 
 from .. import state as state_store
-from .jukebox_requests import _jukebox_state
+from .jukebox_requests import _jukebox_state, _request_key
+from .. import social
 
 # Fallback default when a viewer has no jukebox history yet (fresh account,
 # or one whose story/state was reset). A real capture of this exact case
@@ -53,11 +54,13 @@ def handle_index(payload: dict) -> dict:
     full_state = state_store.get_state(viewer_id) or {}
     st = _jukebox_state(full_state, viewer_id)
     history = st.get("history") or []
+    latest = history[-1] if history else None
+    likes = [l for l in st.get("likes", []) if latest is not None and l.get("request_key") == _request_key(latest)]
     return {"response_code": 1,
             "data_headers": {"result_code": 1, "notifications": {}},
             "data": {
                 "request_history": history[-1] if history else _default_history_entry(),
-                "like_count": 0,
+                "like_count": len(likes),
                 "summary_user_info": [],
-                "is_liked": False,
+                "is_liked": any(l.get("like_viewer_id") == social._wire_id(viewer_id) for l in likes),
             }}

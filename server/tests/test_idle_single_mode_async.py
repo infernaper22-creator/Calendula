@@ -29,11 +29,12 @@ class IdleSingleModeAsyncTests(unittest.TestCase):
         _FakeThread.instances.clear()
 
     def test_start_returns_progress_before_simulation_worker_runs(self):
-        state = {
-            idle.single_mode_team.STATE_KEY: {
+        state = {}
+        def seed_career(_payload):
+            state[idle.single_mode_team.STATE_KEY] = {
                 "data": {"chara_info": {"card_id": 105201, "scenario_id": 1, "turn": 1}}
             }
-        }
+            return {"data_headers": {"result_code": 1}}
         payload = {
             "viewer_id": 123,
             "single_mode_start_request_common": {
@@ -44,7 +45,7 @@ class IdleSingleModeAsyncTests(unittest.TestCase):
         }
         with patch.object(idle.state_store, "get_state", return_value=state), \
              patch.object(idle.state_store, "save_state"), \
-             patch.object(idle.single_mode_team, "handle_start"), \
+             patch.object(idle.single_mode_team, "handle_start", side_effect=seed_career), \
              patch.object(idle, "_account_reward_snapshot", return_value={}), \
              patch.object(idle.stamina, "spend_career_tp"), \
              patch.object(idle.stamina.TP, "read", return_value={"current_tp": 85}), \

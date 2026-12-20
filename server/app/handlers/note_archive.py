@@ -49,7 +49,7 @@ from __future__ import annotations
 import time
 import logging
 
-from .. import epithets
+from .. import config, epithets
 from .. import master_data
 from .. import state as state_store
 from . import archive_directory, bond, collection, registry, trained_chara
@@ -103,7 +103,8 @@ def _absorb_sync(note: dict, payload: dict, full_state: dict | None = None) -> N
     voices = note.setdefault("voices", {})
     now = _now()
     for v in payload.get("add_voice_data_array") or []:
-        if isinstance(v, dict) and v.get("chara_id") and v.get("data_id"):
+        if (isinstance(v, dict) and all(type(v.get(k)) is int and v[k] > 0
+                                         for k in ("chara_id", "data_id"))):
             # The client never sends a time (see the note/index captures), so
             # the FIRST sync of a line is its create_time -- exactly what the
             # real server reports back on note/get_new_chara_data (capture
@@ -114,7 +115,7 @@ def _absorb_sync(note: dict, payload: dict, full_state: dict | None = None) -> N
     stories = note.setdefault("home_stories", [])
     for s in payload.get("add_home_story_data_array") or []:
         sid = s.get("id") if isinstance(s, dict) else s
-        if isinstance(sid, int) and sid not in stories:
+        if type(sid) is int and sid > 0 and sid not in stories:
             stories.append(sid)
     if full_state is not None:
         from . import stories as _stories
@@ -137,15 +138,33 @@ def home_story_ids(full_state: dict) -> set:
     return ids
 
 
+def _unique_ids(entries, field=None):
+    ids = (e.get(field) if isinstance(e, dict) and field else e for e in entries or [])
+    return {i for i in ids if type(i) is int and i > 0}
+
+
+def _archive_units():
+    defaults = {"album": _ALBUM_UNIT, "story": _STORY_UNIT, "act": _ACT_UNIT,
+                "voice": _VOICE_UNIT, "nickname": _NICKNAME_UNIT, "gallery": _GALLERY_UNIT}
+    overrides = config.get("archive_score_units", {})
+    if isinstance(overrides, dict):
+        for key in defaults:
+            value = overrides.get(key)
+            if type(value) is int and 0 <= value <= 10000:
+                defaults[key] = value
+    return defaults
+
+
 def _score_summary(full_state: dict, note: dict, roster: list) -> dict:
     """The archive point breakdown, computed from the viewer's actual account
     state (see module docstring for the mapping + calibration)."""
-    albums = len(full_state.get(collection.CARD_LIST_KEY) or [])
-    acts = len(full_state.get(collection.SUPPORT_CARD_KEY) or [])
-    cloths = len(full_state.get("cloth_list_state") or [])
+    units = _archive_units()
+    albums = len(_unique_ids(full_state.get(collection.CARD_LIST_KEY), "card_id"))
+    acts = len(_unique_ids(full_state.get(collection.SUPPORT_CARD_KEY), "support_card_id"))
+    cloths = len(_unique_ids(full_state.get("cloth_list_state"), "cloth_id"))
     story_st = full_state.get("story_state") or {}
-    stories = (len(story_st.get("chara_cleared") or [])
-               + len(story_st.get("main_cleared") or []))
+    stories = (len(_unique_ids(story_st.get("chara_cleared")))
+               + len(_unique_ids(story_st.get("main_cleared"))))
     voices = len(note.get("voices") or {})
     nicknames: set = set()
     for rec in roster:
@@ -155,12 +174,12 @@ def _score_summary(full_state: dict, note: dict, roster: list) -> dict:
         archive_directory.pool(full_state, roster))
     return {
         "directory_card": directory_card,
-        "album": {"score": albums * _ALBUM_UNIT, "number": albums},
-        "story": {"score": stories * _STORY_UNIT, "number": stories},
-        "act": {"score": acts * _ACT_UNIT, "number": acts},
-        "voice": {"score": voices * _VOICE_UNIT, "number": voices},
-        "nickname": {"score": len(nicknames) * _NICKNAME_UNIT, "number": len(nicknames)},
-        "gallery": {"score": (cloths + 1) * _GALLERY_UNIT, "number": cloths},
+        "album": {"score": albums * units["album"], "number": albums},
+        "story": {"score": stories * units["story"], "number": stories},
+        "act": {"score": acts * units["act"], "number": acts},
+        "voice": {"score": voices * units["voice"], "number": voices},
+        "nickname": {"score": len(nicknames) * units["nickname"], "number": len(nicknames)},
+        "gallery": {"score": (cloths + 1) * units["gallery"], "number": cloths},
     }
 
 
@@ -206,35 +225,14 @@ def _pending_rank_rewards(note: dict, rank: int) -> list:
     return [(cat, iid, num) for (cat, iid), num in totals.items()]
 
 
-def _grant_rank_rewards(viewer_id, note: dict, rank: int) -> list:
-    """Send every newly-reached rank's directory reward to the viewer's
-    MAILBOX (present box) rather than crediting the wallet/inventory
-    directly. User-corrected 2026-08-19: 'Its supposed to send your archive
-    rewards to your mailbox for you to claim' -- this module previously
-    auto-applied fcoin/items straight into state, the same 'silent instant
-    credit' mistake team_stadium.py's own rank rewards just made too (see
-    that module's own _grant_rank_rewards for the mirrored fix). The wallet
-    genuinely updated either way, which is why an earlier look at this
-    account's state (granted_rank already caught up) read as 'this already
-    works' -- the actual gap was that nothing ever showed up as a claimable
-    present, so there was never a mailbox notification or claim animation,
-    which is what actually reads as 'doesn't reward' to a player.
-
-    presents.admin_send does its own independent read-modify-write (see its
-    own docstring, same reasoning login_bonus.py's apply_and_report already
-    documents) -- so this returns the aggregated reward_info_array for the
-    RESPONSE (still real-capture-verified shape) but does NOT touch
-    full_state itself; the caller must re-fetch full_state after this
-    returns before doing anything else with it, exactly like login_bonus.py's
-    own call site."""
-    from . import presents  # lazy: avoids a top-level import cycle
+def _grant_rank_rewards(full_state: dict, note: dict, rank: int) -> list:
+    """Stage mailbox rewards and rank marker in the same state transaction."""
+    from . import presents
     rewards = _pending_rank_rewards(note, rank)
-    if not rewards:
-        return []
     for cat, iid, num in rewards:
-        presents.admin_send(viewer_id, item_category=cat, item_id=iid, item_num=num,
-                            message_id=42)  # "Reward for raising Archive Level." [cap]
-    note["granted_rank"] = rank
+        presents.send(full_state, item_category=cat, item_id=iid, item_num=num,
+                      message_id=42)
+    note["granted_rank"] = max(note.get("granted_rank") or 1, rank)
     return [{"item_type": cat, "item_id": iid, "item_num": num} for cat, iid, num in rewards]
 
 
@@ -320,22 +318,9 @@ def handle_note_index(payload: dict) -> dict:
     rank_score = _total_score(summary)
     rank = _rank_for(rank_score)
 
-    # Persist the absorbed sync (voices/home_stories) and the served level
-    # BEFORE any mailbox sends below -- those each do their OWN independent
-    # fetch/save (see _grant_rank_rewards's docstring), so saving again
-    # after them with this stale full_state would clobber the present-box
-    # entries they just wrote.
     note["level"] = rank
+    rewards = _grant_rank_rewards(full_state, note, rank)
     state_store.save_state(viewer_id, full_state)
-
-    rewards = _grant_rank_rewards(viewer_id, note, rank)
-    if rewards:
-        # granted_rank changed on THIS note dict, but the save above already
-        # ran before admin_send's own writes -- re-fetch fresh and persist
-        # just that field rather than clobbering what admin_send committed.
-        full_state = state_store.get_state(viewer_id) or {}
-        _note_state(full_state)["granted_rank"] = rank
-        state_store.save_state(viewer_id, full_state)
 
     response = _ok({
         "reward_info_array": rewards,
@@ -577,6 +562,7 @@ def handle_save_chara_data(payload: dict) -> dict:
     if not chara:
         return _refuse()        # not an owned character -- no page to save
 
+    changes = {}
     for field in ("dress_id", "mini_dress_id"):
         value = payload.get(field)
         if value is None:
@@ -592,7 +578,8 @@ def handle_save_chara_data(payload: dict) -> dict:
             if row is None or not (row["general_purpose"]
                                    or row["chara_id"] == chara_id):
                 return _refuse()
-        chara[field] = value
+        changes[field] = value
 
+    chara.update(changes)
     state_store.save_state(viewer_id, full_state)
     return _ok({})

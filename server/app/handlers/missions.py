@@ -737,6 +737,10 @@ def _exec_count_for(viewer_id, full_state: dict, row) -> int:
     ctype = row["condition_type"]
     cval1 = row["condition_value_1"] or 0
 
+    if ctype in (600018, 600025):
+        from .. import activity_receipts
+        return activity_receipts.count(viewer_id, "loan" if ctype == 600018 else "invitation")
+
     if ctype == 600037:
         return int(full_state.get("daily_sale_purchase_count") or 0)
 
@@ -1376,13 +1380,23 @@ def claim_missions(viewer_id, full_state: dict, ids, summary: dict) -> list | No
     drifting copy of it -- an event mission and a normal mission are the same
     mission_data row either way.
     """
+    if not isinstance(ids, list) or not ids or any(type(mid) is not int or mid <= 0 for mid in ids):
+        return None
+    rows = {}
+    now = patch._servertime()
+    for mid in dict.fromkeys(ids):
+        row = master_data.query_one("SELECT * FROM mission_data WHERE id=?", (mid,))
+        if row is None or not _is_active(row, now):
+            return None
+        rows[mid] = row
     claimed = _mission_claimed_set(full_state)
     daily_state = _daily_mission_state(full_state)
-    updated = []
-    for mid in ids:
-        row = master_data.query_one("SELECT * FROM mission_data WHERE id=?", (mid,))
-        if row is None:
+    for mid, row in rows.items():
+        already = (mid in (daily_state.get("claimed") or [])) if row["mission_type"] in _DAILY_MISSION_TYPES else mid in claimed
+        if not already and _count_for(viewer_id, full_state, row, daily_state) < row["condition_num"]:
             return None
+    updated = []
+    for mid, row in rows.items():
         is_daily = row["mission_type"] in _DAILY_MISSION_TYPES
         already = (mid in (daily_state.get("claimed") or [])) if is_daily else (mid in claimed)
         # updated_mission_array carries condition_type, NOT mission_type/
@@ -1395,8 +1409,6 @@ def claim_missions(viewer_id, full_state: dict, ids, summary: dict) -> list | No
                             "exec_count": row["condition_num"],
                             "condition_type": row["condition_type"]})
             continue
-        if _count_for(viewer_id, full_state, row, daily_state) < row["condition_num"]:
-            return None
         _grant_reward(full_state, row["item_category"], row["item_id"],
                       row["item_num"], summary, viewer_id)
         if is_daily:

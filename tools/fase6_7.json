@@ -1,0 +1,224 @@
+[
+  {
+    "path": "server/app/handlers/archive_directory.py",
+    "before_sha256": "46cd07adaf7ddd8241fc3c784fc9ebdd0cf175e3616c661929d4595461037597",
+    "after_sha256": "4d7ecd1706c0396f665a27d63eaf3170af9933567e715cbf111147a4fc071680",
+    "edits": [
+      [
+        7436,
+        7436,
+        "",
+        "    from . import trained_chara\n"
+      ],
+      [
+        7496,
+        7528,
+        "",
+        "    trained_chara.remember_career_ids(full_state, list(roster) + hidden(full_state))\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/app/handlers/idle_single_mode.py",
+    "before_sha256": "7228a2653765924ec7bdc7716c8d44a0a0505c9ea0d5431141916e57d46740fc",
+    "after_sha256": "fafcb6b5517248bd9a0b4d5d6a007b503df48d56feea2846075c83e074abc4d5",
+    "edits": [
+      [
+        15949,
+        15949,
+        "",
+        "    # Never convert a manual Career (or an orphaned checkpoint) into an\n    # automatic job. Only the exact existing idle job may be resumed above.\n    if isinstance(existing_career, dict) or isinstance(existing_run, dict):\n        return _refuse()\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/app/handlers/single_mode_team.py",
+    "before_sha256": "06e58163641d26d29d3202cf0f33e30cae51a5387a489519564ae4d24ad85af1",
+    "after_sha256": "84428e83a2758df0635158977405009148e59a167273a1e691e7f2fc092ff7a0",
+    "edits": [
+      [
+        2110,
+        2110,
+        "",
+        "PARENT_SNAPSHOT_KEY = \"career_parent_snapshot_v67\"\n"
+      ],
+      [
+        29774,
+        29825,
+        "    return (STATE_KEY, START_CHARA_STATE_KEY, DECK_SNAPSHOT_KEY, _TURN_HOLD_RELEASED_KEY, \"career_rented_veteran\", \"training_challenge_run\", \"_custom_support_pack\", \"_custom_support_fired\", RACE_CTX_KEY, STYLE_CHOICE_KEY,\n",
+        "    return (STATE_KEY, START_CHARA_STATE_KEY, DECK_SNAPSHOT_KEY, PARENT_SNAPSHOT_KEY, _TURN_HOLD_RELEASED_KEY, \"career_rented_veteran\", \"training_challenge_run\", \"_custom_support_pack\", \"_custom_support_fired\", RACE_CTX_KEY, STYLE_CHOICE_KEY,\n"
+      ],
+      [
+        50996,
+        51068,
+        "",
+        "def _atomic_career_mutation(payload, operation):\n    \"\"\"Reuse the existing independent-training transaction for manual boundaries.\n\n    Only state rows are staged; no external service operation is introduced.\n    The idle start already runs in an isolated overlay and must not commit\n    separately. Existing viewer locks are reentrant.\n    \"\"\"\n    from .. import accounts\n    viewer_id = payload[\"viewer_id\"]\n    if state_store._local(viewer_id) is not None:\n        return operation(payload)\n    with accounts.viewer_lock(viewer_id):\n        baseline = state_store.snapshot_rows(viewer_id)\n        try:\n            with state_store.isolated(viewer_id, baseline) as staged:\n                response = operation(payload)\n            if response.get(\"data_headers\", {}).get(\"result_code\") != 1:\n                return response\n            conflicts = state_store.commit_rows(viewer_id, baseline, staged)\n            if conflicts:\n                log.warning(\"Career boundary conflict, no changes published: %s\", sorted(conflicts))\n                return refuse()\n            return response\n        except Exception:\n            log.exception(\"Career boundary failed; staged changes discarded for viewer %s\", viewer_id)\n            return refuse()\n\n\n"
+      ],
+      [
+        51037,
+        52358,
+        "",
+        "    return _atomic_career_mutation(payload, _handle_start)\n\n\ndef _handle_start(payload: dict) -> dict:\n"
+      ],
+      [
+        57075,
+        58499,
+        "",
+        "        selected = [start_chara.get(key) for key in\n                    (\"succession_trained_chara_id_1\", \"succession_trained_chara_id_2\")]\n        if any(pid is not None and (not isinstance(pid, int) or isinstance(pid, bool) or pid < 0)\n               for pid in selected):\n            return refuse()\n        if selected[0] and selected[0] == selected[1]:\n            return refuse()\n"
+      ],
+      [
+        59512,
+        61322,
+        "",
+        "        full_state = state_store.get_state(viewer_id) or {}\n        # Resolve once at start. Later removal, replacement or modification of\n        # an inventory record cannot change this already-accepted selection.\n        # A stale orphaned selection from a request without a Career must\n        # never attach to the next run.\n        full_state.pop(\"career_factor_roll\", None)\n        full_state[PARENT_SNAPSHOT_KEY] = [copy.deepcopy(roster[pid])\n                                          for pid in selected if pid]\n"
+      ],
+      [
+        59531,
+        61862,
+        "            full_state = state_store.get_state(viewer_id) or {}\n",
+        ""
+      ],
+      [
+        59667,
+        61934,
+        "            state_store.save_state(viewer_id, full_state)\n",
+        "        state_store.save_state(viewer_id, full_state)\n"
+      ],
+      [
+        689818,
+        692081,
+        "    \"\"\"trained_chara_id -> uma entry (with factor_info_array), across every place\n    a parent could come from. The client chooses succession parents from its FULL\n    trained-chara collection (load_index.data.trained_chara, ids like 1319), NOT\n    the house roster (legacy_roster, ids 2000001+) -- so search that first.\"\"\"\n",
+        "    \"\"\"Resolve current ownership for new starts, frozen selection for a run.\"\"\"\n"
+      ],
+      [
+        690192,
+        692211,
+        "    out: dict = {}\n    sources = []\n    # load_index is a lazy key in state.py (see its module docstring), so it is\n    # NOT in the dict get_state returned -- it has to be asked for explicitly,\n    # or the trained-chara collection the client actually picks parents from\n    # would silently look empty here.\n    from .load import get_or_seed_blob\n    li = get_or_seed_blob(full, viewer_id)\n    if isinstance(li, dict):\n        tc = (li.get(\"data\") or {}).get(\"trained_chara\")\n        if isinstance(tc, list):\n            sources.append(tc)\n    for key in (\"legacy_roster_pre_house\", \"legacy_roster\"):\n        if isinstance(full.get(key), list):\n            sources.append(full[key])\n    for lst in sources:\n        for u in lst:\n            if isinstance(u, dict):\n                tid = u.get(\"trained_chara_id\")\n                if tid is not None and tid not in out:\n                    out[tid] = u\n",
+        "    frozen = full.get(PARENT_SNAPSHOT_KEY) if include_rented else None\n    if isinstance(frozen, list):\n        return {r[\"trained_chara_id\"]: r for r in frozen}\n    roster = full.get(trained_chara.ROSTER_KEY)\n    if not isinstance(roster, list):\n        roster = trained_chara._get_or_seed_roster(viewer_id)\n    out = {r[\"trained_chara_id\"]: r for r in roster\n           if isinstance(r, dict) and r.get(\"trained_chara_id\") is not None}\n    # Old saved runs have no snapshot. Keep their already-selected parents\n    # recoverable, without making archived/fixture entries eligible for new starts.\n    if include_rented and isinstance(full.get(STATE_KEY), dict):\n        start = full.get(START_CHARA_STATE_KEY) or {}\n        selected = {start.get(\"succession_trained_chara_id_1\"),\n                    start.get(\"succession_trained_chara_id_2\")}\n        backup = full.get(trained_chara.ROSTER_BACKUP_KEY) or []\n        blob = full.get(\"load_index\") or {}\n        old = (blob.get(\"data\") or {}).get(\"trained_chara\") or []\n        for r in list(backup) + list(old):\n            if isinstance(r, dict) and r.get(\"trained_chara_id\") in selected:\n                out.setdefault(r[\"trained_chara_id\"], r)\n"
+      ],
+      [
+        691170,
+        693483,
+        "    if rented:\n",
+        "    if isinstance(rented, dict):\n"
+      ],
+      [
+        827391,
+        829722,
+        "",
+        "    if not isinstance(full_state.get(STATE_KEY), dict):\n        return _no_career_refusal(viewer_id, \"single_mode/factor_select\", full_state)\n"
+      ],
+      [
+        832641,
+        835114,
+        "    use_tp = int(payload.get(\"use_tp\") or 0)\n",
+        "    use_tp = payload.get(\"use_tp\", 0)\n    if not isinstance(use_tp, int) or isinstance(use_tp, bool) or use_tp < 0:\n        return refuse()\n"
+      ],
+      [
+        890955,
+        893523,
+        "    \"\"\"single_mode/finish: ends the active career. ALWAYS clears the career (so\n    the in-game \"delete data\" / give-up button reliably resets it -- previously\n    a partial career could throw in build_trained_chara_from_career before the\n    clear, so the career never went away). A COMPLETED run (reached the final\n    turn) becomes a legacy trained_chara on the roster; a give-up/delete does\n    not. Never raises -- a finish with no active career still returns cleanly.\"\"\"\n",
+        "    return _atomic_career_mutation(payload, _handle_finish)\n\n\ndef _handle_finish(payload: dict) -> dict:\n    \"\"\"End the active Career; retain completed state if persistence fails.\"\"\"\n"
+      ],
+      [
+        892640,
+        894914,
+        "            # completed run -> add a legacy. Guarded so a build failure never\n            # blocks the clear below.\n",
+        "            # Completed run: only publish a legacy and clear together.\n"
+      ],
+      [
+        893881,
+        896110,
+        "",
+        "                new_record[\"trained_chara_id\"] = trained_chara.reserve_career_id(full_state, roster)\n"
+      ],
+      [
+        895740,
+        898070,
+        "                # Logged, not swallowed: this used to fail silently, and its\n                # ONLY visible symptom was the fixture leak the smfc block\n                # below now closes -- the fallback hid its own trigger.\n",
+        "                # A failed save must not turn a completed run into a give-up.\n"
+      ],
+      [
+        896121,
+        898305,
+        "                roster = new_record = None\n",
+        "                # The boundary transaction discards all staged writes. Retain\n                # the completed Career and factor selection for a safe retry.\n                return refuse()\n"
+      ],
+      [
+        899859,
+        902188,
+        "    # ALWAYS clear the active career (delete/give-up/complete all end it).\n",
+        "    # Clear only after a successful completion or explicit give-up.\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/app/handlers/trained_chara.py",
+    "before_sha256": "4e2b25a053ae4dba82db30fc76bf7925fde59cb37a228d56f1e5e1dcc677a121",
+    "after_sha256": "2a9df856247560efccaccec624cf26b3f135641430c3fe14c449b741288195a9",
+    "edits": [
+      [
+        48661,
+        48661,
+        "",
+        "CAREER_ID_HIGH_WATER_KEY = \"career_veteran_id_high_water\"\n\n\ndef remember_career_ids(full_state, roster):\n    \"\"\"Keep local career IDs monotonic, including retired records.\"\"\"\n    ids = [r.get(\"trained_chara_id\", 0) for r in roster if isinstance(r, dict)]\n    previous = full_state.get(CAREER_ID_HIGH_WATER_KEY) or PLAYER_CAREER_ID_BASE\n    highest = max([previous, PLAYER_CAREER_ID_BASE] + [\n        i for i in ids if isinstance(i, int) and PLAYER_CAREER_ID_BASE <= i < INJECT_ID_BASE])\n    full_state[CAREER_ID_HIGH_WATER_KEY] = highest\n    return highest\n\n\ndef reserve_career_id(full_state, roster):\n    from . import archive_directory\n    highest = remember_career_ids(full_state, list(roster) + archive_directory.hidden(full_state))\n    if highest + 1 >= INJECT_ID_BASE:\n        raise RuntimeError(\"Career veteran ID range exhausted\")\n    full_state[CAREER_ID_HIGH_WATER_KEY] = highest + 1\n    return highest + 1\n\n\n"
+      ],
+      [
+        53744,
+        54663,
+        "    rented = (state_store.get_state(viewer_id) or {}).get(\"career_rented_veteran\")\n    ancestry_roster = list(roster) + ([rented] if rented else [])\n",
+        "    saved = full_state if full_state is not None else (state_store.get_state(viewer_id) or {})\n    frozen = saved.get(\"career_parent_snapshot_v67\")\n    if isinstance(frozen, list):\n        ancestry_roster = frozen\n    else:\n        rented = saved.get(\"career_rented_veteran\")\n        ancestry_roster = list(roster) + ([rented] if rented else [])\n"
+      ],
+      [
+        53993,
+        55109,
+        "    if factor_info_array:\n",
+        "    if factor_info_array is not None:\n"
+      ],
+      [
+        56181,
+        57309,
+        "        \"succession_num\": _succession_num_for(roster, parent_1, parent_2),\n",
+        "        \"succession_num\": _succession_num_for(ancestry_roster, parent_1, parent_2),\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/tests/test_idle_single_mode_async.py",
+    "before_sha256": "fa55001df0926ef661441a5fb299f540479fce11dd46c400bc1cdcfbdcc3c35c",
+    "after_sha256": "565b2101d4f266d15e86274309c8543e59db53750f35b6beb11cfa16671ff870",
+    "edits": [
+      [
+        705,
+        705,
+        "        state = {\n            idle.single_mode_team.STATE_KEY: {\n",
+        "        state = {}\n        def seed_career(_payload):\n            state[idle.single_mode_team.STATE_KEY] = {\n"
+      ],
+      [
+        873,
+        917,
+        "        }\n",
+        "            return {\"data_headers\": {\"result_code\": 1}}\n"
+      ],
+      [
+        1317,
+        1407,
+        "             patch.object(idle.single_mode_team, \"handle_start\"), \\\n",
+        "             patch.object(idle.single_mode_team, \"handle_start\", side_effect=seed_career), \\\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/tools/validate_team_trials_calibration.py",
+    "before_sha256": "bfb5cbd41153cf6e8492e1af676ab9b4b69bc75c31f9b2bae8f7f0c25c289f7c",
+    "after_sha256": "f654e113616bed4179a8daacec2d4b8d640f61a1afba4ca96171dc7bdfff3b23",
+    "edits": [
+      [
+        5276,
+        5276,
+        "        def fake_team(scenario, now, rng, cohort, index, progress):\n",
+        "        def fake_team(scenario, now, rng, cohort, index, progress, partial=None, save_partial=None):\n"
+      ]
+    ]
+  }
+]

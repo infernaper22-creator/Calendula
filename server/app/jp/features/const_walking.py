@@ -54,7 +54,7 @@ import time
 
 from ... import master_data
 from ... import state as state_store
-from ...handlers import bond, collection, daily_races, missions, shop
+from ...handlers import bond, campaign_walking, collection, daily_races, missions, shop
 from ...result_codes import ResultCode, refuse
 from . import schedule_book
 
@@ -87,15 +87,8 @@ def _campaign_ids() -> list[int]:
 
 def _pairs(chara_id: int) -> list[tuple[int, int]]:
     """Every (campaign_id, location_id) this character can visit."""
-    pairs = []
-    for cid in _campaign_ids():
-        row = master_data.query_one(
-            "SELECT location_1, location_2, location_3 FROM campaign_walking_chara "
-            "WHERE campaign_id=? AND chara_id=?", (cid, chara_id))
-        if row:
-            pairs += [(cid, int(row[k])) for k in ("location_1", "location_2", "location_3")
-                      if row[k]]
-    return pairs
+    return [(cid, lid) for cid in _campaign_ids()
+            for lid in campaign_walking.eligible_location_ids(cid, chara_id)]
 
 
 # ----------------------------------------------------------------------- state

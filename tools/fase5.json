@@ -1,0 +1,271 @@
+[
+  {
+    "path": "server/app/handlers/circles.py",
+    "before_sha256": "93e5586c203477ed438dbe84a7986dadcff2f8fe0f02136076ae975c818ebac8",
+    "after_sha256": "83f8bb0a955623035e59671f97bc0f0be42e1690484239a0d5403f6716b44740",
+    "edits": [
+      [
+        48100,
+        48100,
+        "    wanted = [(int(c.get(\"item_id\")), int(c.get(\"number\") or 0)) for c in item_counts]\n    for item_id, number in wanted:\n        if number <= 0 or shop.item_count(full_state, item_id) < number:\n",
+        "    wanted = {}\n    if not isinstance(request_ids, list) or not isinstance(item_counts, list):\n        return _refuse(ResultCode.CIRCLE_DONATE_FAILED)\n    for c in item_counts:\n        if not isinstance(c, dict):\n"
+      ],
+      [
+        48355,
+        48373,
+        "",
+        "        iid = shop._positive_quantity(c.get(\"item_id\"))\n        number = shop._positive_quantity(c.get(\"number\"))\n        if iid is None or number is None or iid in wanted:\n            return _refuse(ResultCode.CIRCLE_DONATE_FAILED)\n        wanted[iid] = number\n    ids = [shop._positive_quantity(rid) for rid in request_ids]\n    if None in ids or len(ids) != len(set(ids)) or not ids or not wanted:\n        return _refuse(ResultCode.CIRCLE_DONATE_FAILED)\n"
+      ],
+      [
+        48356,
+        48830,
+        "    donations = []\n    for rid in request_ids:\n",
+        "    # Validate the aggregate cost instead of checking each item only once.\n    plan = []\n    totals = {}\n    for rid in ids:\n"
+      ],
+      [
+        48441,
+        48993,
+        "        if row is None or row[\"circle_id\"] != circle[\"circle_id\"] or row[\"received\"]:\n            continue\n        # The donated amount is whatever the donor offered for that item.\n        number = next((n for iid, n in wanted if iid == row[\"item_id\"]), 0)\n",
+        "        if (row is None or row[\"circle_id\"] != circle[\"circle_id\"]\n                or row[\"received\"] or str(row[\"viewer_id\"]) == str(viewer_id)\n                or row[\"end_time\"] <= social.now()):\n            return _refuse(ResultCode.CIRCLE_NO_ITEM_REQUEST)\n        iid = row[\"item_id\"]\n        number = wanted.get(iid, 0)\n"
+      ],
+      [
+        48722,
+        49342,
+        "            continue\n        shop.add_item(full_state, row[\"item_id\"], -number)\n        donations.append(social.add_donation(circle[\"circle_id\"], rid, viewer_id, number))\n    if not donations:\n",
+        "            return _refuse(ResultCode.CIRCLE_DONATE_FAILED)\n        totals[iid] = totals.get(iid, 0) + number\n        plan.append((rid, iid, number))\n    if totals.keys() != wanted.keys() or any(\n            shop.item_count(full_state, iid) < n for iid, n in totals.items()):\n        return _refuse(ResultCode.CIRCLE_DONATE_FAILED)\n    # Social storage rechecks all rows together, including concurrent receives.\n    donations = social.add_donations(circle[\"circle_id\"], viewer_id, plan)\n    if donations is None:\n"
+      ],
+      [
+        48973,
+        49913,
+        "",
+        "    for iid, number in totals.items():\n        shop.add_item(full_state, iid, -number)\n"
+      ],
+      [
+        50022,
+        51049,
+        "            for iid, _n in wanted],\n",
+        "            for iid in wanted],\n"
+      ],
+      [
+        51292,
+        52315,
+        "    rid = payload.get(\"request_id\")\n",
+        "    from . import shop\n    raw_rid = payload.get(\"request_id\")\n    rid = shop._positive_quantity(raw_rid)\n    if raw_rid is not None and rid is None:\n        return _refuse(ResultCode.CIRCLE_DONATE_FAILED)\n"
+      ],
+      [
+        51427,
+        52620,
+        "        items = [{\"item_id\": payload[\"item_id\"], \"number\": payload.get(\"number\") or 1}]\n",
+        "        items = [{\"item_id\": payload[\"item_id\"], \"number\": payload.get(\"number\", 1)}]\n"
+      ],
+      [
+        51887,
+        53078,
+        "                      \"number\": payload.get(\"item_num\") or 1}]\n",
+        "                      \"number\": payload.get(\"item_num\", 1)}]\n"
+      ],
+      [
+        53163,
+        54352,
+        "            shop.add_item(full_state, item_id, d[\"item_num\"])\n            gained[item_id] = gained.get(item_id, 0) + d[\"item_num\"]\n",
+        "            before = shop.item_count(full_state, item_id)\n            credited = max(0, shop.add_item(full_state, item_id, d[\"item_num\"]) - before)\n            gained[item_id] = gained.get(item_id, 0) + credited\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/app/handlers/friends.py",
+    "before_sha256": "82e551a92157a6b9ae4975074647e991b83782e66535485205a2f3ce8daccd20",
+    "after_sha256": "7a0885e2e1a16c3aed97fec62edf19b656fd5fbd57fd4598b93c7add333f8138",
+    "edits": [
+      [
+        5569,
+        5569,
+        "",
+        "def _live_cards(viewer_ids):\n    from .. import player_profiles\n    result = {}\n    for vid in dict.fromkeys(str(v) for v in viewer_ids):\n        card = player_profiles.live_directory_card(vid)\n        if card is not None:\n            result[vid] = card\n    return result\n\n\n"
+      ],
+      [
+        6418,
+        6692,
+        "    # One bulk query for everyone shown, friends and recommends together.\n",
+        "    # Reuse the authoritative followed summaries rather than rebuilding them.\n"
+      ],
+      [
+        6564,
+        6842,
+        "    cards = directory.cards_for(wanted)\n",
+        "    live = {str(s[\"viewer_id\"]): s for s in player_profiles.summaries(me)}\n    cards = {**live, **_live_cards(vid for vid in wanted if vid not in live)}\n"
+      ],
+      [
+        6970,
+        7361,
+        "    live = {str(s[\"viewer_id\"]): s for s in player_profiles.summaries(me)}\n",
+        ""
+      ],
+      [
+        11724,
+        12040,
+        "    cards = directory.cards_for(recommends)\n",
+        "    cards = _live_cards(recommends)\n"
+      ],
+      [
+        12721,
+        13029,
+        "    cards = directory.cards_for([target])\n",
+        "    cards = _live_cards([target])\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/app/handlers/shop.py",
+    "before_sha256": "68e45cee5a90febbf5a579ecc9c09bd6c0cfd36f463520af902f9bc7245aec08",
+    "after_sha256": "25a054e29343ef917c4650d5dbeccc1142566cc0f56a5a1d588f10bf06831d9a",
+    "edits": [
+      [
+        6301,
+        6301,
+        "",
+        "def _positive_quantity(value, default=None):\n    \"\"\"Reject explicit zero, booleans, fractions and malformed quantities.\"\"\"\n    if value is None:\n        value = default\n    if isinstance(value, bool):\n        return None\n    if isinstance(value, str) and value.isascii() and value.isdecimal():\n        try:\n            value = int(value)\n        except ValueError:\n            return None\n    return value if isinstance(value, int) and value > 0 else None\n\n\n"
+      ],
+      [
+        6710,
+        7168,
+        "",
+        "    if not isinstance(amount, int) or isinstance(amount, bool) or amount < 0:\n        return None\n"
+      ],
+      [
+        7359,
+        7915,
+        "",
+        "    if not isinstance(amount, int) or isinstance(amount, bool) or amount < 0:\n        return None\n"
+      ],
+      [
+        8269,
+        8923,
+        "",
+        "    if not isinstance(cost, int) or isinstance(cost, bool) or cost < 0:\n        return False\n"
+      ],
+      [
+        11328,
+        12075,
+        "                {\"card_id\": cid, \"rarity\": 3, \"talent_level\": 1, \"create_time\": now})\n",
+        "                {\"card_id\": cid, \"rarity\": cards[-1][\"rarity\"], \"talent_level\": 1, \"create_time\": now})\n"
+      ],
+      [
+        12332,
+        13097,
+        "        _add_item(full_state, cid, num)\n        summary[\"add_item_list\"].append({\"item_id\": cid, \"number\": num})\n",
+        "        before = _item_count(full_state, cid)\n        credited = _add_item(full_state, cid, num) - before\n        summary[\"add_item_list\"].append({\"item_id\": cid, \"number\": max(0, credited)})\n"
+      ],
+      [
+        13485,
+        14329,
+        "",
+        "    if not isinstance(count, int) or isinstance(count, bool) or count <= 0:\n        return False\n"
+      ],
+      [
+        13513,
+        14454,
+        "    if not row or count <= 0:\n",
+        "    if not row:\n"
+      ],
+      [
+        13564,
+        14491,
+        "",
+        "    # The Global master exclusively assigns Daily Sale stock to top 9000.\n    # JP can additionally identify the pool through its existing seed.\n    from . import limited_shop\n    from .. import region\n    if row[\"item_exchange_top_id\"] == 9000:\n        return False\n    if region.CURRENT_REGION.get() == \"jp\" and not master_data.has_table(\"limited_exchange\"):\n        pool = limited_shop._jp_pool()\n        if pool and any(r[\"item_exchange_id\"] == exchange_id\n                        for slot in pool[\"slots\"] for r in slot[\"rewards\"]):\n            return False\n"
+      ],
+      [
+        16968,
+        18458,
+        "    ok = _buy(full_state, payload.get(\"exchange_id\"), int(payload.get(\"count\") or 1), summary)\n",
+        "    count = _positive_quantity(payload.get(\"count\"), 1)\n    if count is None:\n        return _refuse()\n    ok = _buy(full_state, payload.get(\"exchange_id\"), count, summary)\n"
+      ],
+      [
+        20304,
+        21872,
+        "    count = int(payload.get(\"count\") or 1)\n",
+        "    count = _positive_quantity(payload.get(\"count\"), 1)\n"
+      ],
+      [
+        20375,
+        21956,
+        "    if row is None or count <= 0:\n",
+        "    if row is None or count is None:\n"
+      ],
+      [
+        23095,
+        24679,
+        "        count = int(r.get(\"count\") or 1)\n",
+        "        count = _positive_quantity(r.get(\"count\"), 1)\n        if count is None:\n            continue\n"
+      ],
+      [
+        23201,
+        24845,
+        "        if open_count:\n            ok = limited_shop.buy(full_state, exchange_id, int(open_count), count, summary)\n",
+        "        if open_count not in (None, 0):\n            open_count = _positive_quantity(open_count)\n            if open_count is None:\n                continue\n            ok = limited_shop.buy(full_state, exchange_id, open_count, count, summary)\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/app/player_profiles.py",
+    "before_sha256": "8e80e63ef56d49e7622ddf3782ebc8c0f777381beeb886fa7b6166939bdf3d15",
+    "after_sha256": "23912f255cf819fc598f9c485457976d94741808b2cae230fac60241a7e6ee59",
+    "edits": [
+      [
+        10717,
+        10717,
+        "",
+        "def live_directory_card(viewer):\n    \"\"\"Build the social view from current regional ownership, not a cached card.\"\"\"\n    if not complete(viewer):\n        return None\n    st = state.get_state(viewer)\n    card = directory.build_card(viewer, st)\n    if not card:\n        return None\n    # The directory builder copies the selected IDs, including JP slot arrays.\n    # A formerly selected item may have since left this account's inventory.\n    supports = {c.get(\"support_card_id\") for c in st.get(collection.SUPPORT_CARD_KEY, [])}\n    veterans = {c.get(\"trained_chara_id\") for c in st.get(trained_chara.ROSTER_KEY, [])}\n    if card.get(\"support_card_id\") not in supports:\n        card[\"support_card_id\"] = 0\n        card.pop(\"user_support_card\", None)\n    if card.get(\"partner_chara_id\") not in veterans:\n        card[\"partner_chara_id\"] = 0\n        card.pop(\"user_trained_chara\", None)\n    for key, owned in ((\"support_card_id_array\", supports),\n                       (\"partner_chara_id_array\", veterans)):\n        if key in card:\n            card[key] = [cid if cid in owned else 0 for cid in card[key]]\n    return card\n\n\n"
+      ],
+      [
+        11043,
+        12164,
+        "        st = state.get_state(other)\n        card = directory.build_card(other, st)\n",
+        "        card = live_directory_card(other)\n"
+      ],
+      [
+        11398,
+        12478,
+        "",
+        "            card[\"support_card_id\"] = 0\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/app/social.py",
+    "before_sha256": "40c7d941469559a2a747628fb8fd7322825bd2c6345d05ae5cffbd1a132f8b38",
+    "after_sha256": "e9c78b2204b2e154f4a0e39921eef62304ca48ec0947eb4cb096e60648ab0cb5",
+    "edits": [
+      [
+        42596,
+        42596,
+        "            \"DELETE FROM circle_item_request WHERE viewer_id = ? AND received = 0\", (me,)\n",
+        "            \"DELETE FROM circle_item_request WHERE viewer_id = ? AND received = 0\"\n            \" AND NOT EXISTS (SELECT 1 FROM circle_item_donate d\"\n            \" WHERE d.request_id = circle_item_request.request_id)\", (me,)\n"
+      ],
+      [
+        42696,
+        42830,
+        "",
+        "        # Expire the replaced request without deleting unclaimed donations.\n        conn.execute(\n            \"UPDATE circle_item_request SET end_time = MIN(end_time, ?) \"\n            \"WHERE viewer_id = ? AND received = 0\", (now(), me))\n"
+      ],
+      [
+        44438,
+        44809,
+        "def add_donation(circle_id, request_id, viewer_id, item_num: int) -> dict:\n    stamp = now()\n",
+        "def add_donations(circle_id, viewer_id, plan):\n    \"\"\"Revalidate and insert a whole batch in one social transaction.\"\"\"\n    cid, donor, stamp = int(circle_id), str(viewer_id), now()\n    if not plan or len({rid for rid, _iid, _n in plan}) != len(plan):\n        return None\n"
+      ],
+      [
+        44567,
+        45117,
+        "        cur = conn.execute(\n            \"INSERT INTO circle_item_donate (circle_id, request_id, viewer_id,\"\n            \" item_num, create_time) VALUES (?,?,?,?,?)\",\n            (int(circle_id), int(request_id), str(viewer_id), int(item_num), stamp),\n        )\n        did = cur.lastrowid\n    return {\"donate_id\": did, \"request_id\": int(request_id),\n            \"viewer_id\": _wire_id(viewer_id), \"item_num\": int(item_num),\n            \"create_time\": stamp}\n",
+        "        for rid, iid, number in plan:\n            row = conn.execute(\n                \"SELECT * FROM circle_item_request WHERE request_id = ?\", (rid,)\n            ).fetchone()\n            if (row is None or row[\"circle_id\"] != cid or row[\"received\"]\n                    or row[\"viewer_id\"] == donor or row[\"item_id\"] != iid\n                    or row[\"end_time\"] <= stamp or number <= 0):\n                return None\n        out = []\n        for rid, _iid, number in plan:\n            cur = conn.execute(\n                \"INSERT INTO circle_item_donate (circle_id, request_id, viewer_id,\"\n                \" item_num, create_time) VALUES (?,?,?,?,?)\",\n                (cid, rid, donor, number, stamp))\n            out.append({\"donate_id\": cur.lastrowid, \"request_id\": rid,\n                        \"viewer_id\": _wire_id(donor), \"item_num\": number,\n                        \"create_time\": stamp})\n        return out\n"
+      ],
+      [
+        45914,
+        46919,
+        "            \" WHERE viewer_id = ? AND received = 0\", (me,)\n",
+        "            \" WHERE viewer_id = ? AND received = 0\"\n            \" AND EXISTS (SELECT 1 FROM circle_item_donate d\"\n            \" WHERE d.request_id = circle_item_request.request_id)\", (me,)\n"
+      ]
+    ]
+  }
+]

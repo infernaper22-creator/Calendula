@@ -1016,6 +1016,28 @@ def _succession_num_for(roster: list[dict], parent_id_1, parent_id_2) -> int:
     return (max(parent_nums) + 1) if parent_nums else 1
 
 
+CAREER_ID_HIGH_WATER_KEY = "career_veteran_id_high_water"
+
+
+def remember_career_ids(full_state, roster):
+    """Keep local career IDs monotonic, including retired records."""
+    ids = [r.get("trained_chara_id", 0) for r in roster if isinstance(r, dict)]
+    previous = full_state.get(CAREER_ID_HIGH_WATER_KEY) or PLAYER_CAREER_ID_BASE
+    highest = max([previous, PLAYER_CAREER_ID_BASE] + [
+        i for i in ids if isinstance(i, int) and PLAYER_CAREER_ID_BASE <= i < INJECT_ID_BASE])
+    full_state[CAREER_ID_HIGH_WATER_KEY] = highest
+    return highest
+
+
+def reserve_career_id(full_state, roster):
+    from . import archive_directory
+    highest = remember_career_ids(full_state, list(roster) + archive_directory.hidden(full_state))
+    if highest + 1 >= INJECT_ID_BASE:
+        raise RuntimeError("Career veteran ID range exhausted")
+    full_state[CAREER_ID_HIGH_WATER_KEY] = highest + 1
+    return highest + 1
+
+
 def build_trained_chara_from_career(viewer_id, career_state: dict, start_chara: dict,
                                     roster: list[dict], factor_info_array=None,
                                     full_state: dict | None = None) -> dict:
@@ -1105,12 +1127,17 @@ def build_trained_chara_from_career(viewer_id, career_state: dict, start_chara: 
     # ...but if the player actually PICKED parents for this run, the lineage is
     # theirs, not an invented one -- that is what makes successive careers a
     # chain instead of unrelated one-offs (see _real_ancestry).
-    rented = (state_store.get_state(viewer_id) or {}).get("career_rented_veteran")
-    ancestry_roster = list(roster) + ([rented] if rented else [])
+    saved = full_state if full_state is not None else (state_store.get_state(viewer_id) or {})
+    frozen = saved.get("career_parent_snapshot_v67")
+    if isinstance(frozen, list):
+        ancestry_roster = frozen
+    else:
+        rented = saved.get("career_rented_veteran")
+        ancestry_roster = list(roster) + ([rented] if rented else [])
     real = _real_ancestry(ancestry_roster, parent_1, parent_2)
     if real:
         ancestry = real
-    if factor_info_array:
+    if factor_info_array is not None:
         # The factor_select screen's roll IS this uma's sparks -- serve the
         # same set the player already saw, not an independent re-roll.
         own_factors = copy.deepcopy(factor_info_array)
@@ -1151,7 +1178,7 @@ def build_trained_chara_from_career(viewer_id, career_state: dict, start_chara: 
         "proper_distance_mile": chara_info.get("proper_distance_mile"),
         "proper_distance_middle": chara_info.get("proper_distance_middle"),
         "proper_distance_long": chara_info.get("proper_distance_long"),
-        "succession_num": _succession_num_for(roster, parent_1, parent_2),
+        "succession_num": _succession_num_for(ancestry_roster, parent_1, parent_2),
         "rarity": chara_info.get("rarity"),
         "is_saved": 1,
         "is_locked": 0,

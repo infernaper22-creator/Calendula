@@ -45,8 +45,12 @@ def handle_index(payload: dict) -> dict:
     full_state = state_store.get_state(viewer_id) or {}
     now = _servertime()
     last = full_state.get(CHECK_KEY) or now
-    full_state[CHECK_KEY] = now
-    state_store.save_state(viewer_id, full_state)
+    # The local server clock can be moved backwards for testing. A visit must
+    # not turn a previously checked catalog into new content again.
+    checked = max(last, now)
+    if full_state.get(CHECK_KEY) != checked:
+        full_state[CHECK_KEY] = checked
+        state_store.save_state(viewer_id, full_state)
     return _ok({
         "live_theater_save_info_array": copy.deepcopy(full_state.get(SAVE_KEY) or []),
         "live_theater_last_checked_time": last,

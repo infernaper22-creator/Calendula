@@ -51,6 +51,8 @@ def seeds_dir() -> Path:
 
 @contextmanager
 def use_region(name: str):
+    if name not in REGIONS:
+        raise ValueError(f"Unknown region: {name!r}")
     token = CURRENT_REGION.set(name)
     try:
         yield

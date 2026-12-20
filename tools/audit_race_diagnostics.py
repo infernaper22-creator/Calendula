@@ -46,7 +46,11 @@ def source_status(root):
     # remain unchanged. Accept the exact audited follow-up source as well.
     maintenance = dict(SOURCE_HASHES)
     maintenance["simulator.rs"] = "a5cdbde030b34900fa605f5b58b5451b10802dca85048ad91476a4ebb4e53923"
-    return {"matches_audited_source": observed in (SOURCE_HASHES, maintenance),
+    integrity = dict(maintenance)
+    integrity["simulator.rs"] = "3cc2bf9a8f682bf2d6c725d69b1c64dcd40b3e3942e872841038e85638ecaae0"
+    input_fix = dict(integrity)
+    input_fix["simulator.rs"] = "9c9b6cc995c84c9c545f49dc6bf05ea8a50e5d6835a86de60f36bc4f2c6389c5"
+    return {"matches_audited_source": observed in (SOURCE_HASHES, maintenance, integrity, input_fix),
             "observed_sha256": observed}
 
 

@@ -1,0 +1,208 @@
+[
+  {
+    "path": "server/race_exact_rs/src/course.rs",
+    "before_sha256": "150e7fb8b25945cba1177e130365291cd92c6e5895e1803f91003e9cd9d9d1c9",
+    "after_sha256": "ed597139b69aca4e16457739b2b38e82a3ccca03b635e85c5ba1d7e376f978e8",
+    "edits": [
+      [
+        0,
+        0,
+        "use crate::data::{Assets, f32_of};\n",
+        "use crate::data::{Assets, finite_f32};\n"
+      ],
+      [
+        704,
+        708,
+        "        if cs.is_null() { return Err(format!(\"missing Global course {id}\")); }\n",
+        "        if cs.is_null() { return Err(format!(\"missing course {id} in {}\", assets.root[\"source_region\"])); }\n"
+      ],
+      [
+        1302,
+        1335,
+        "",
+        "        if c.distance <= 0.0 || c.lane_max < 0.0 {\n            return Err(format!(\"course {id}: invalid distance or lane maximum\"));\n        }\n"
+      ],
+      [
+        1624,
+        1800,
+        "                    distance: f32_of(&p[\"_distance\"]),\n",
+        "                    distance: finite_f32(&p[\"_distance\"]).map_err(|e|format!(\"course {id}: event distance: {e}\"))?,\n"
+      ],
+      [
+        1761,
+        1998,
+        "                        .map(|v| v.as_i64().unwrap() as i32).collect() };\n",
+        "                        .map(|v| v.as_i64().and_then(|n|i32::try_from(n).ok()).ok_or(\"invalid course event integer\")).collect::<Result<Vec<_>,_>>()? };\n"
+      ],
+      [
+        4649,
+        4964,
+        "",
+        "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use serde_json::json;\n    fn assets(distance: i32, lane: i32, event_distance: Value, value: Value) -> Assets {\n        Assets { root: json!({\"source_region\":\"JP\",\"course_sets\":{\"1\":{\n            \"master\":{\"distance\":distance,\"ground\":1,\"turn\":1,\"float_lane_max\":lane},\n            \"event_asset\":{\"objects\":[{\"fields\":{\"courseParams\":[\n                {\"_paramType\":11,\"_distance\":event_distance,\"_values\":[100,value]}\n            ]}}]}\n        }}}) }\n    }\n    #[test]\n    fn invalid_course_distance_lane_and_events_are_errors() {\n        for (d,lane,e,v) in [(0,10000,json!(0),json!(10)),(1000,-1,json!(0),json!(10)),\n             (1000,10000,json!({\"float32_hex\":\"7fc00000\"}),json!(10)),\n             (1000,10000,json!(0),json!(\"bad\")), (1000,10000,json!(0),json!(4294967296_i64))] {\n            assert!(Course::load(&assets(d,lane,e,v),1).is_err());\n        }\n    }\n    #[test]\n    fn finite_geometry_retains_segment_values() {\n        let c=Course::load(&assets(1200,10000,json!(100),json!(10)),1).unwrap();\n        assert_eq!(c.distance,1200.0);\n        assert_eq!(c.slopes[0].start,100.0);\n        assert_eq!(c.slopes[0].end,110.0);\n    }\n}\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/race_exact_rs/src/data.rs",
+    "before_sha256": "237d2c58f2f079eb7347ab4aa15903b8f2dcb0477cad30d77431b546a336f632",
+    "after_sha256": "67ae1eb030bbd9a167e0f1856ffca307e2e6a916d0a7e6e7794ed5cc963d2d50",
+    "edits": [
+      [
+        448,
+        448,
+        "",
+        "\n// Addresses identify immutable subtrees only for the lifetime of a single\n// simulator operation. Outside that scope, Tree::f parses directly.\ntype FloatCache = HashMap<usize, HashMap<String, f32>>;\nthread_local! {\n    static FLOAT_CACHE: std::cell::RefCell<Option<FloatCache>> = const { std::cell::RefCell::new(None) };\n}\npub(crate) struct ParamCacheScope {\n    previous: Option<FloatCache>,\n    // The guard must be dropped on the thread that installed the cache.\n    _thread: std::marker::PhantomData<std::rc::Rc<()>>,\n}\nimpl ParamCacheScope {\n    pub(crate) fn new() -> Self {\n        let previous = FLOAT_CACHE.with(|c| c.replace(Some(HashMap::new())));\n        Self { previous, _thread: std::marker::PhantomData }\n    }\n}\nimpl Drop for ParamCacheScope {\n    fn drop(&mut self) {\n        FLOAT_CACHE.with(|c| { c.replace(self.previous.take()); });\n    }\n}\n\n/// Checked float decoding for external geometry/course data.\npub(crate) fn finite_f32(v: &Value) -> Result<f32, String> {\n    let n = match v {\n        Value::Object(m) if m.contains_key(\"float32_hex\") => {\n            let h = m[\"float32_hex\"].as_str().ok_or(\"float32_hex is not a string\")?;\n            f32::from_bits(u32::from_str_radix(h.trim_start_matches(\"0x\"), 16)\n                .map_err(|_| \"invalid float32_hex\")?)\n        }\n        Value::Number(n) => n.as_f64().ok_or(\"invalid numeric value\")? as f32,\n        _ => return Err(\"not a float\".into()),\n    };\n    if !n.is_finite() { return Err(\"non-finite float\".into()); }\n    Ok(n)\n}\n"
+      ],
+      [
+        1373,
+        2883,
+        "        // Memoised per thread: the dotted walk and hex parse dominated batch runtime.\n        // Keyed by tree root, then by path; lookups borrow the path (no allocation).\n        thread_local!(static CACHE: std::cell::RefCell<HashMap<usize, HashMap<String, f32>>> = Default::default());\n",
+        ""
+      ],
+      [
+        1714,
+        2935,
+        "        if let Some(v) = CACHE.with(|c| c.borrow().get(&root).and_then(|m| m.get(path)).copied()) { return v; }\n",
+        "        if let Some(v) = FLOAT_CACHE.with(|c| c.borrow().as_ref()\n            .and_then(|m| m.get(&root)).and_then(|m| m.get(path)).copied()) { return v; }\n"
+      ],
+      [
+        1866,
+        3131,
+        "        CACHE.with(|c| c.borrow_mut().entry(root).or_default().insert(path.to_string(), v));\n",
+        "        FLOAT_CACHE.with(|c| {\n            if let Some(cache) = c.borrow_mut().as_mut() {\n                cache.entry(root).or_default().insert(path.to_string(), v);\n            }\n        });\n"
+      ],
+      [
+        7730,
+        9094,
+        "",
+        "\n#[cfg(test)]\nmod cache_tests {\n    use super::*;\n    use serde_json::json;\n\n    #[test]\n    fn unscoped_tree_does_not_reuse_value_at_same_address() {\n        let mut v = Box::new(json!({\"speed\":1.0}));\n        let address = &*v as *const Value;\n        assert_eq!(Tree(&v).f(\"speed\"),1.0);\n        *v = json!({\"speed\":2.0});\n        assert_eq!(&*v as *const Value,address);\n        assert_eq!(Tree(&v).f(\"speed\"),2.0);\n    }\n\n    #[test]\n    fn cache_does_not_leak_between_simulations_or_regions() {\n        let mut v = Box::new(json!({\"speed\":1.0}));\n        {\n            let _scope = ParamCacheScope::new();\n            assert_eq!(Tree(&v).f(\"speed\"),1.0);\n            assert_eq!(Tree(&v).f(\"speed\"),1.0);\n        }\n        *v = json!({\"speed\":2.0});\n        {\n            let _scope = ParamCacheScope::new();\n            assert_eq!(Tree(&v).f(\"speed\"),2.0);\n        }\n        assert!(FLOAT_CACHE.with(|c| c.borrow().is_none()));\n    }\n\n    #[test]\n    fn finite_float_rejects_bad_bits_and_overflow() {\n        for v in [json!({\"float32_hex\":\"7f800000\"}),json!({\"float32_hex\":\"7fc00000\"}),\n                  json!({\"float32_hex\":\"invalid\"}),json!({\"float32_hex\":3}),json!(1e100),Value::Null] {\n            assert!(finite_f32(&v).is_err());\n        }\n        assert_eq!(finite_f32(&json!({\"float32_hex\":\"3f800000\"})).unwrap(),1.0);\n    }\n}\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/race_exact_rs/src/geometry.rs",
+    "before_sha256": "7925ffb6c0b2ae72b0fe89c5c09bae2c225d61e868551467df362f9ad689a375",
+    "after_sha256": "05508a94b0848c127dad57a550713cd46c9a632241f13da7f56fca657c57b825",
+    "edits": [
+      [
+        69,
+        69,
+        "use crate::data::{Assets, f32_of};\n",
+        "use crate::data::{Assets, finite_f32};\n"
+      ],
+      [
+        3973,
+        3977,
+        "    let keys=x.iter().enumerate().map(|(i,x)|[f32_of(x),y.map_or(0.0,|y|f32_of(&y[i])),f32_of(&z[i])]).collect();\n",
+        "    let keys=x.iter().enumerate().map(|(i,x)| -> Result<V3,String> {\n        Ok([finite_f32(x)?, match y { Some(y)=>finite_f32(&y[i])?, None=>0.0 }, finite_f32(&z[i])?])\n    }).collect::<Result<Vec<_>,_>>()?;\n"
+      ],
+      [
+        4161,
+        4260,
+        "        .map(|r|[f32_of(&r[\"x\"]),f32_of(&r[\"y\"]),f32_of(&r[\"z\"]),f32_of(&r[\"w\"])]).collect::<Vec<_>>();\n",
+        "        .map(|r| -> Result<Q,String> {\n            Ok([finite_f32(&r[\"x\"])?,finite_f32(&r[\"y\"])?,finite_f32(&r[\"z\"])?,finite_f32(&r[\"w\"])?])\n        }).collect::<Result<Vec<_>,_>>()?;\n"
+      ],
+      [
+        16865,
+        17044,
+        "",
+        "\n#[cfg(test)]\nmod input_tests {\n    use super::*;\n    use serde_json::json;\n    #[test]\n    fn malformed_lane_coordinates_and_rotations_are_errors() {\n        for (x,w) in [(json!({\"float32_hex\":\"7f800000\"}),json!(1)),\n                       (json!(0),json!(\"bad\"))] {\n            let a=Assets {root:json!({\"lane_assets\":{\"x\":{\"objects\":[{\"fields\":{\"key\":{\n                \"valueX\":[x],\"valueZ\":[0],\"rotation\":[{\"x\":0,\"y\":0,\"z\":0,\"w\":w}]\n            }}}]}}})};\n            assert!(lane_keys(&a,\"x\").is_err());\n        }\n    }\n}\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/race_exact_rs/src/simulator.rs",
+    "before_sha256": "2b98277b02c5920839d6d74cfaa3f5a9bfa94802ca05bba913977252b9ce4ec3",
+    "after_sha256": "c94e75b1015c2cd4bf3d0a5b8c20022bb376167912213094c60307d5c7c86155",
+    "edits": [
+      [
+        7581,
+        7581,
+        "",
+        "        let _cache_scope=crate::data::ParamCacheScope::new();\n"
+      ],
+      [
+        178064,
+        178126,
+        "",
+        "        let _cache_scope=crate::data::ParamCacheScope::new();\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/race_exact_rs/tests/receiver.rs",
+    "before_sha256": "d1c9e1ccd3db89814c092b90c58831c7637a5b0b13d32112fa7082bff2a50abb",
+    "after_sha256": "740b2cbf8db99b4787230ecc2acf1d5a40bab285f06c39d3149b24575e2b6472",
+    "edits": [
+      [
+        2210,
+        2210,
+        "",
+        "\n#[test]\nfn independent_timers_do_not_cross_owners_or_consume_persistent_values() {\n    let mut m=Modifiers::default();\n    m.add_timed(6,0.25,Add,1,false,0.125);\n    m.add_timed(6,0.5,Add,2,false,0.25);\n    m.add(6,2.0,Add,3,false);\n    m.add(6,8.0,Add,2,true);\n    assert_eq!(m.consume(6,0.0),8.0);\n    assert_eq!(m.consume(6,0.0),0.0);\n    m.stop(1);\n    m.update_timed(0.125);\n    assert_eq!(m.apply(6,0.0),2.5);\n    m.update_timed(0.125);\n    assert_eq!(m.apply(6,0.0),2.0);\n}\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/tests/test_fidelity_phase4_benchmark.py",
+    "before_sha256": "72bc29946ce621577d66d923ae31fe2f4f4da23f7131d17c30a15559fb4c52da",
+    "after_sha256": "b21f6b29009e1c698616b925d2f43151f7a6afce6f7b8089863d1c910ace3dac",
+    "edits": [
+      [
+        1819,
+        1819,
+        "",
+        "\n    def test_expanded_corpus_preserves_default_and_validates_sizes(self):\n        default = bench.build_cases(md, exact)\n        expanded = bench.build_cases(md, exact, runner_counts=[1, 4, 9, 18], mixed=True)\n        self.assertEqual(len(expanded), 72)\n        bench.check_cases(expanded, region.CURRENT_REGION.get())\n        self.assertEqual({len(c[\"input\"][\"horses\"]) for c in expanded}, {1,4,9,18})\n        matched = [c for c in expanded if c[\"name\"] in {x[\"name\"] for x in default}]\n        self.assertEqual(matched, default)\n        mixed = next(c for c in expanded if len(c[\"input\"][\"horses\"]) == 18 and c[\"name\"].endswith(\"-mixed\"))\n        self.assertTrue(any(h[\"skill_array\"] for h in mixed[\"input\"][\"horses\"]))\n        self.assertTrue(any(not h[\"skill_array\"] for h in mixed[\"input\"][\"horses\"]))\n        for sizes in ([], [0], [19], [4,4], [True]):\n            with self.assertRaises(ValueError):\n                bench.build_cases(md, exact, runner_counts=sizes)\n"
+      ]
+    ]
+  },
+  {
+    "path": "tools/audit_race_diagnostics.py",
+    "before_sha256": "a766f69e7a432718feafe4446f1eb638a40affd8875f5d1d5bef492bfddf698f",
+    "after_sha256": "4c4c37f94b7ed00f235b5388c729f9c9532f87cd066b272e32843dc841197e6e",
+    "edits": [
+      [
+        2447,
+        2447,
+        "    return {\"matches_audited_source\": observed in (SOURCE_HASHES, maintenance),\n",
+        "    integrity = dict(maintenance)\n    integrity[\"simulator.rs\"] = \"3cc2bf9a8f682bf2d6c725d69b1c64dcd40b3e3942e872841038e85638ecaae0\"\n    return {\"matches_audited_source\": observed in (SOURCE_HASHES, maintenance, integrity),\n"
+      ]
+    ]
+  },
+  {
+    "path": "tools/race_benchmark.py",
+    "before_sha256": "a7b5fb4c9a97bd2ff82e9411a3014e04d4907c200c36ae6f0625897040645c03",
+    "after_sha256": "fc2e6c49050ba4b01f6dc2e4e64bcb358f4e1207485bd17f96989b5da791046b",
+    "edits": [
+      [
+        1226,
+        1226,
+        "def build_cases(md, exact, selected=None, skill_ids=None):\n",
+        "def build_cases(md, exact, selected=None, skill_ids=None, runner_counts=None, mixed=False):\n    runner_counts = [4] if runner_counts is None else list(runner_counts)\n    if (not runner_counts or len(set(runner_counts)) != len(runner_counts)\n            or any(type(n) is not int or not 1 <= n <= 18 for n in runner_counts)):\n        raise ValueError(\"runner counts must be distinct integers in 1..18\")\n"
+      ],
+      [
+        2661,
+        3004,
+        "            for equipped in ([False, True] if skill_ids else [False]):\n                horses = [\n                    {\"speed\": 600+100*i, \"stamina\": 300+200*i, \"power\": 600+50*i,\n                     \"guts\": 450, \"wisdom\": 500, \"running_style\": i+1, \"motivation\": 3,\n                     \"viewer_id\": int(i == 0),\n                     \"skill_array\": [{\"skill_id\": sid, \"level\": 1} for sid in skill_ids] if equipped else []}\n                    for i in range(4)]\n                gates = [3, 1, 4, 2]\n                raw, order = exact.build_input(horses, course, 1, 1, 1, seed, gates,\n                                               race_context={\"race_instance_id\": instance[\"id\"]})\n                result.append({\"name\": f\"{course}-{seed}-{'equipped' if equipped else 'empty'}\",\n                               \"input\": raw, \"gates\": gates, \"order\": order})\n",
+        "            for count in runner_counts:\n                variants = [\"empty\", \"equipped\"] if skill_ids else [\"empty\"]\n                if mixed and skill_ids:\n                    variants.append(\"mixed\")\n                for variant in variants:\n                    horses = []\n                    for i in range(count):\n                        # Keep the original four-runner inputs byte-compatible.\n                        j = i % 4\n                        ids = skill_ids if variant == \"equipped\" else (\n                            skill_ids[:1 + i % len(skill_ids)] if variant == \"mixed\" and i % 2 == 0 else [])\n                        horses.append({\"speed\": 600+100*j, \"stamina\": 300+200*j, \"power\": 600+50*j,\n                            \"guts\": 450, \"wisdom\": 500, \"running_style\": j+1, \"motivation\": 3,\n                            \"viewer_id\": int(i == 0),\n                            \"skill_array\": [{\"skill_id\": sid, \"level\": 1} for sid in ids]})\n                    gates = [3, 1, 4, 2] if count == 4 else list(range(count, 0, -1))\n                    raw, order = exact.build_input(horses, course, 1, 1, 1, seed, gates,\n                                                   race_context={\"race_instance_id\": instance[\"id\"]})\n                    suffix = variant if count == 4 else f\"{count}r-{variant}\"\n                    result.append({\"name\": f\"{course}-{seed}-{suffix}\",\n                                   \"input\": raw, \"gates\": gates, \"order\": order})\n"
+      ],
+      [
+        12508,
+        13455,
+        "",
+        "    parser.add_argument(\"--runners\", type=int, action=\"append\", help=\"Synthetic roster size 1..18; repeat for more sizes\")\n    parser.add_argument(\"--mixed-skills\", action=\"store_true\", help=\"Add mixed equipped/unequipped roster cases\")\n"
+      ],
+      [
+        13137,
+        14321,
+        "        if args.baseline and (args.course or args.skill):\n            raise ValueError(\"baseline already defines inputs; --course/--skill cannot be combined\")\n",
+        "        if args.baseline and (args.course or args.skill or args.runners or args.mixed_skills):\n            raise ValueError(\"baseline already defines inputs; cannot combine with corpus options\")\n"
+      ],
+      [
+        14860,
+        16080,
+        "                    cases = baseline[\"cases\"] if baseline is not None else build_cases(md, exact, args.course, args.skill)\n",
+        "                    cases = baseline[\"cases\"] if baseline is not None else build_cases(md, exact, args.course, args.skill, args.runners, args.mixed_skills)\n"
+      ]
+    ]
+  }
+]

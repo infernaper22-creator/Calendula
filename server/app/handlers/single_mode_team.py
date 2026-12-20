@@ -7241,6 +7241,14 @@ def _resolve_training_failure(full_state, chara_info, event, choice_number, **kw
     return {}
 
 
+def _duel_preview_context(full_state: dict) -> tuple[list, int]:
+    pending = career_events.find(full_state, single_mode_events.DUEL_EVENT_ID)
+    ctx = (pending.payload if pending else full_state.get(single_mode_events.DUEL_CTX_KEY)) or {}
+    level = ctx.get("versus_level", full_state.get(single_mode_events.VERSUS_LEVEL_KEY, 1))
+    options = ctx.get("stat_options") or single_mode_events.duel_stat_options(level)
+    return options, level
+
+
 def handle_get_choice_reward(payload: dict) -> dict:
     """single_mode/get_choice_reward -- for the Happy Meek DUEL this is only the
     PREVIEW: the client calls it (with NO choice_number) to fill the 3 buttons
@@ -7261,11 +7269,7 @@ def handle_get_choice_reward(payload: dict) -> dict:
                 "data": {"choice_reward_array": own}}
 
     if event_id == single_mode_events.DUEL_EVENT_ID:
-        vlevel = full_state.get(single_mode_events.VERSUS_LEVEL_KEY, 1)
-        pending = career_events.find(full_state, event_id)
-        ctx = (pending.payload if pending else full_state.get(single_mode_events.DUEL_CTX_KEY)) or {}
-        vlevel = ctx.get("versus_level", vlevel)
-        options = ctx.get("stat_options") or single_mode_events.duel_stat_options(vlevel)
+        options, vlevel = _duel_preview_context(full_state)
         return {"response_code": 1, "data_headers": {"result_code": 1, "notifications": {}},
                 "data": {"choice_reward_array": single_mode_events.duel_preview(options, vlevel)}}
 
@@ -10316,6 +10320,8 @@ def _maybe_fire_chara_random_event(full_state: dict, career_state: dict, respons
             synthesized = True
         if not ev or not ev.get("choices"):
             continue
+        if not event_engine.costume_event_eligible(ev, title, card_id, chara_info.get("rarity")):
+            continue
         # Serve under the story's REAL event id where a capture pins it (e.g.
         # Master Trainer/Dance Lesson 10000, the food event 7019) -- the client
         # stages these differently from a plain outing.
@@ -11126,9 +11132,7 @@ def handle_exec_command(payload: dict) -> dict:
     # duel event id (no command_id) for every choice's win/lose reward. Return the
     # choice_reward_array only (no chara_info change -- nothing is applied yet).
     if payload.get("event_id") == single_mode_events.DUEL_EVENT_ID:
-        ctx = full_state.get(single_mode_events.DUEL_CTX_KEY) or {}
-        options = ctx.get("stat_options") or single_mode_events.duel_stat_options(
-            full_state.get(single_mode_events.VERSUS_LEVEL_KEY, 1))
+        options, vlevel = _duel_preview_context(full_state)
         return {"response_code": 1, "data_headers": {"result_code": 1, "notifications": {}},
                 "data": {"choice_reward_array": single_mode_events.duel_preview(options, vlevel)}}
 

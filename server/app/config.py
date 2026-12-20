@@ -5,8 +5,7 @@ package.
 Kept in its own module (rather than in main) so both the dispatcher and patch.py
 can read it without an import cycle. The file is re-read whenever its mtime
 changes, so edits take effect by relaunching the GAME -- no server restart. A
-missing or malformed file falls back to the caller's default and logs, never
-raising into a response.
+missing or malformed file retains the last valid configuration when available.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
+import threading
 from contextlib import contextmanager
 
 from . import region
@@ -30,6 +29,22 @@ CONFIG_PATH = (
     else str(region.data_dir() / "client_config.json"))
 
 _cache: dict = {"mtime": None, "data": {}}
+_other_caches: dict = {}
+_lock = threading.RLock()
+
+
+def _location():
+    current = region.CURRENT_REGION.get()
+    if current == region.PROCESS_REGION:
+        # Keep the existing public CONFIG_PATH and invalidation hook used
+        # by the admin worker, including explicit overrides in tests.
+        return CONFIG_PATH, _cache
+    if current == "global":
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "client_config.json")
+    else:
+        path = str(region.data_dir() / "client_config.json")
+    return path, _other_caches.setdefault(current, {"mtime": None, "data": {}})
 @contextmanager
 def use_request_resource_version(headers):
     """Compatibility no-op: request headers must never change server RES-VER."""
@@ -46,21 +61,36 @@ def resource_version(default: str) -> str:
 
 
 def load() -> dict:
-    try:
-        mtime = os.path.getmtime(CONFIG_PATH)
-    except OSError:
-        return {}
-    if _cache["mtime"] != mtime:
+    with _lock:
+        path, cache = _location()
+        if cache.get("path") != path:
+            cache.update(path=path, mtime=None, data={})
         try:
-            with open(CONFIG_PATH, encoding="utf-8") as fh:
-                _cache["data"] = json.load(fh) or {}
-            log.info("client_config.json reloaded: %s",
-                     {k: v for k, v in _cache["data"].items() if not k.startswith("_")})
-        except Exception:  # noqa: BLE001 - a bad hand-edit must not break responses
-            log.exception("client_config.json unreadable; using built-in defaults")
-            _cache["data"] = {}
-        _cache["mtime"] = mtime
-    return _cache["data"]
+            st = os.stat(path)
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            # A temporarily absent file must not roll a running service back
+            # to an old built-in resource version.
+            return dict(cache["data"])
+        if cache["mtime"] != stamp:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if not isinstance(data, dict):
+                    raise ValueError("configuration must be a JSON object")
+                # Once an explicit version has been loaded, reject a malformed
+                # or accidentally truncated replacement rather than advertise
+                # the compiled fallback to a connected client.
+                if "resource_version" in cache["data"] or "resource_version" in data:
+                    version = data.get("resource_version")
+                    if not isinstance(version, str) or not version.strip():
+                        raise ValueError("invalid resource_version")
+                cache["data"] = data
+                log.info("client_config.json reloaded (%d keys)", len(data))
+            except (OSError, ValueError, UnicodeError):
+                log.warning("client_config.json unreadable; keeping last valid configuration")
+            cache["mtime"] = stamp
+        return dict(cache["data"])
 
 
 def get(key: str, default=None):

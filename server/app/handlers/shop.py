@@ -143,12 +143,28 @@ item_count = _item_count
 add_item = _add_item
 
 
+def _positive_quantity(value, default=None):
+    """Reject explicit zero, booleans, fractions and malformed quantities."""
+    if value is None:
+        value = default
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, int) and value > 0 else None
+
+
 def spend_carats(full_state: dict, amount: int) -> dict | None:
     """Deduct `amount` carats, free (fcoin) first, then paid (coin) --
     matching the real client's own separately-displayed PAID/FREE numbers.
     Returns the new coin_info wallet dict, or None if the player can't
     afford it. The single shared implementation for gacha.py, _pay below,
     and daily_races.py's recovery-ticket purchase."""
+    if not isinstance(amount, int) or isinstance(amount, bool) or amount < 0:
+        return None
     wallet = full_state.get("coin_info_state")
     if not isinstance(wallet, dict):
         return None
@@ -165,6 +181,8 @@ def spend_paid_carats(full_state: dict, amount: int) -> dict | None:
     """Deduct `amount` from PAID carats (coin) only, for prices master marks as
     paid-only (cost_type 92). Returns the new coin_info, or None if the paid
     balance is short -- free carats never cover it."""
+    if not isinstance(amount, int) or isinstance(amount, bool) or amount < 0:
+        return None
     wallet = full_state.get("coin_info_state")
     if not isinstance(wallet, dict) or (wallet.get("coin", 0) or 0) < amount:
         return None
@@ -185,6 +203,8 @@ def grant_carats(full_state: dict, amount: int, paid: bool = False) -> dict:
 def _pay(full_state: dict, row, cost: int) -> bool:
     """Deduct the price. Carats spend free-first (the client shows the sum);
     every other currency is just an item count. Never trusts the request."""
+    if not isinstance(cost, int) or isinstance(cost, bool) or cost < 0:
+        return False
     if (row["pay_item_category"] or 0) == _CARAT_CATEGORY:
         return spend_carats(full_state, cost) is not None
     item_id = row["pay_item_id"]
@@ -241,7 +261,7 @@ def _grant(full_state: dict, row, count: int, summary: dict) -> None:
             # the REAL response tells the client to apply this live; without
             # them the purchase only appears after a full client restart.
             summary["add_card_list"].append(
-                {"card_id": cid, "rarity": 3, "talent_level": 1, "create_time": now})
+                {"card_id": cid, "rarity": cards[-1]["rarity"], "talent_level": 1, "create_time": now})
             bonus = _empty_summary()
             bonus["add_cloth_list"] = [{"cloth_id": cid}]
             bonus["add_total_fan"] = 1
@@ -258,8 +278,9 @@ def _grant(full_state: dict, row, count: int, summary: dict) -> None:
                 summary["add_chara_list"].append({k: v for k, v in entry.items()
                                                   if k != "love_point_pool"})
     else:
-        _add_item(full_state, cid, num)
-        summary["add_item_list"].append({"item_id": cid, "number": num})
+        before = _item_count(full_state, cid)
+        credited = _add_item(full_state, cid, num) - before
+        summary["add_item_list"].append({"item_id": cid, "number": max(0, credited)})
     extra = (row["additional_piece_num"] or 0) * count
     if extra and cat == _CARD_CATEGORY:
         pieces = full_state.setdefault("piece_list_state", [])
@@ -281,9 +302,22 @@ def _empty_summary() -> dict:
 
 
 def _buy(full_state: dict, exchange_id: int, count: int, summary: dict) -> bool:
-    row = _row(exchange_id)
-    if not row or count <= 0:
+    if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
         return False
+    row = _row(exchange_id)
+    if not row:
+        return False
+    # The Global master exclusively assigns Daily Sale stock to top 9000.
+    # JP can additionally identify the pool through its existing seed.
+    from . import limited_shop
+    from .. import region
+    if row["item_exchange_top_id"] == 9000:
+        return False
+    if region.CURRENT_REGION.get() == "jp" and not master_data.has_table("limited_exchange"):
+        pool = limited_shop._jp_pool()
+        if pool and any(r["item_exchange_id"] == exchange_id
+                        for slot in pool["slots"] for r in slot["rewards"]):
+            return False
     if not special_events.can_buy_anniversary(master_data.get_connection(), exchange_id,
                                                config.load(), patch._servertime()):
         return False
@@ -356,7 +390,10 @@ def handle_exchange(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     full_state = state_store.get_state(viewer_id) or {}
     summary = _empty_summary()
-    ok = _buy(full_state, payload.get("exchange_id"), int(payload.get("count") or 1), summary)
+    count = _positive_quantity(payload.get("count"), 1)
+    if count is None:
+        return _refuse()
+    ok = _buy(full_state, payload.get("exchange_id"), count, summary)
     if not ok:
         return _refuse()
     state_store.save_state(viewer_id, full_state)
@@ -428,9 +465,9 @@ def handle_exchange_add_frame(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     full_state = state_store.get_state(viewer_id) or {}
     exchange_id = payload.get("exchange_id")
-    count = int(payload.get("count") or 1)
+    count = _positive_quantity(payload.get("count"), 1)
     row = _row(exchange_id)
-    if row is None or count <= 0:
+    if row is None or count is None:
         return _refuse()
     item_id = row["change_item_id"]
     if item_id == _FOLLOW_FRAME_ITEM:
@@ -488,10 +525,15 @@ def handle_exchange_multi(payload: dict) -> dict:
     paid_items: list[int] = []
     for r in reqs:
         exchange_id = r.get("exchange_id") or r.get("item_exchange_id")
-        count = int(r.get("count") or 1)
+        count = _positive_quantity(r.get("count"), 1)
+        if count is None:
+            continue
         open_count = (r.get("ex_param") or {}).get("open_count")
-        if open_count:
-            ok = limited_shop.buy(full_state, exchange_id, int(open_count), count, summary)
+        if open_count not in (None, 0):
+            open_count = _positive_quantity(open_count)
+            if open_count is None:
+                continue
+            ok = limited_shop.buy(full_state, exchange_id, open_count, count, summary)
         else:
             ok = _buy(full_state, exchange_id, count, summary)
         if ok:

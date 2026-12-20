@@ -46,7 +46,7 @@ import logging
 from .. import master_data, config
 from .. import patch
 from .. import state as state_store
-from . import archive_directory, registry, trained_chara
+from . import archive_directory, registry, trained_chara, shop
 from ..result_codes import ResultCode, refuse
 
 log = logging.getLogger("uma-server")
@@ -261,12 +261,46 @@ def _is_eligible(detail_row, chara: dict) -> bool:
     """
     conditions = _eligibility_conditions(detail_row)
     if not conditions:
-        log.warning(
-            "transfer: detail_id=%s has no eligibility conditions; no Umas exposed",
-            detail_row["transfer_detail_id"],
-        )
+        log.warning("transfer: detail_id=%s has no eligibility conditions; no Umas exposed",
+                    detail_row["transfer_detail_id"])
         return False
-    return all(_condition_met(chara, ctype, value1) for ctype, value1 in conditions)
+    for i in range(1, 6):
+        ctype = int(detail_row[f"condition{i}_type"] or 0)
+        if not ctype:
+            continue
+        v1 = int(detail_row[f"condition{i}_value1"] or 0)
+        v2 = int(detail_row[f"condition{i}_value2"] or 0) if f"condition{i}_value2" in detail_row.keys() else 0
+        if not _slot_met(chara, ctype, v1, v2):
+            return False
+    return True
+
+
+def _slot_met(chara, ctype, v1, v2=0):
+    # Optional local design rules for otherwise unsupported conditions.
+    # Known zero-secondary conditions retain their established behavior.
+    known = ctype in _STAT_FIELD or ctype in _APTITUDE_FIELD or ctype in (
+        _COND_SKILL, _COND_INHERIT_CHARA, _COND_FAN_NUM, _COND_RACE_HISTORY)
+    if known and not v2:
+        return _condition_met(chara, ctype, v1)
+    rules = config.get("transfer_extra_conditions", {})
+    rule = rules.get(str(ctype)) if isinstance(rules, dict) else None
+    if not isinstance(rule, dict) or not isinstance(rule.get("field"), str):
+        return False
+    value = chara.get(rule["field"])
+    if type(value) is not int:
+        return False
+    op = rule.get("op")
+    if op == "range":
+        return v1 <= value <= v2
+    if v2:
+        return False
+    if op == "gte":
+        return value >= v1
+    if op == "eq":
+        return value == v1
+    if op == "lte":
+        return value <= v1
+    return False
 
 
 def _achieved_rank(detail_row, chara: dict) -> int:
@@ -279,7 +313,8 @@ def _achieved_rank(detail_row, chara: dict) -> int:
         if not ctype:
             continue
         total += 1
-        if _condition_met(chara, ctype, detail_row[f"condition{i}_value1"] or 0):
+        v2 = detail_row[f"condition{i}_value2"] if f"condition{i}_value2" in detail_row.keys() else 0
+        if _slot_met(chara, ctype, detail_row[f"condition{i}_value1"] or 0, v2 or 0):
             met += 1
     if total == 0 or met == total:
         return 1
@@ -332,8 +367,10 @@ def _grant(full_state: dict, category: int, item_id: int, num: int, summary: dic
         return
     if category == _ITEM_TYPE_CARAT:
         wallet = full_state.setdefault("coin_info_state", {"fcoin": 0, "coin": 0})
-        wallet["fcoin"] = (wallet.get("fcoin") or 0) + num
-        summary["add_fcoin"] += num
+        before = wallet.get("fcoin") or 0
+        actual = max(0, min(num, 2147483647 - before))
+        wallet["fcoin"] = before + actual
+        summary["add_fcoin"] += actual
     elif category == _ITEM_TYPE_PIECE:
         pieces = full_state.setdefault("piece_list_state", [])
         p = next((p for p in pieces if p.get("piece_id") == item_id), None)
@@ -343,13 +380,9 @@ def _grant(full_state: dict, category: int, item_id: int, num: int, summary: dic
             pieces.append({"piece_id": item_id, "piece_num": num})
         summary["add_piece_list"].append({"piece_id": item_id, "piece_num": num})
     else:
-        items = full_state.setdefault("item_list_state", [])
-        entry = next((i for i in items if i.get("item_id") == item_id), None)
-        if entry:
-            entry["number"] = (entry.get("number") or 0) + num
-        else:
-            items.append({"item_id": item_id, "number": num})
-        summary["add_item_list"].append({"item_id": item_id, "number": num})
+        before = shop._item_count(full_state, item_id)
+        actual = shop._add_item(full_state, item_id, num) - before
+        summary["add_item_list"].append({"item_id": item_id, "number": actual})
 
 
 # ============================================================= endpoints ====
@@ -427,6 +460,8 @@ def handle_detail(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     detail_id = payload.get("transfer_detail_id")
     requested_event_id = payload.get("transfer_event_id")
+    if type(detail_id) is not int or type(requested_event_id) is not int:
+        return _refuse()
     event = _active_event()
     row = _detail_row(detail_id)
     if (not event or not row
@@ -468,7 +503,8 @@ def handle_exec_multi(payload: dict) -> dict:
     detail_id = payload.get("transfer_detail_id")
     ids = payload.get("trained_chara_ids")
     if (not isinstance(ids, list) or not ids
-            or any(not isinstance(i, int) for i in ids)
+            or any(type(i) is not int or i <= 0 for i in ids)
+            or type(requested_event_id) is not int or type(detail_id) is not int
             or len(set(ids)) != len(ids)):
         return _refuse()
 
@@ -496,7 +532,13 @@ def handle_exec_multi(payload: dict) -> dict:
 
     roster = full_state.get(trained_chara.ROSTER_KEY)
     if roster is None:
+        # Seed before loading mutable state; do not overwrite newly seeded rows.
         roster = trained_chara._get_or_seed_roster(viewer_id)
+        full_state = state_store.get_state(viewer_id) or {}
+        st = _transfer_state(full_state)
+        used = _submitted_count(st, int(detail_id))
+        if used + len(ids) > limit:
+            return _refuse()
     by_id = {c.get("trained_chara_id"): c for c in roster}
     if any(i not in by_id for i in ids):
         return _refuse()

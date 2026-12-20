@@ -1,5 +1,5 @@
 //! CourseLaneAnim / CourseLane, preserving float32 operation order.
-use crate::data::{Assets, f32_of};
+use crate::data::{Assets, finite_f32};
 use crate::course::Course;
 /// Default-on toggles (Session 5 server fit): `RX_G1=0` / `RX_G2=0` revert.
 fn gon(n:&str)->bool {std::env::var(n).map_or(true,|v|v!="0")}
@@ -71,9 +71,13 @@ fn lane_keys(a:&Assets,name:&str)->Result<Keys,String> {
     if x.is_empty() || z.len()!=x.len() || y.is_some_and(|y|y.len()!=x.len()) {
         return Err("inconsistent lane position keys".into());
     }
-    let keys=x.iter().enumerate().map(|(i,x)|[f32_of(x),y.map_or(0.0,|y|f32_of(&y[i])),f32_of(&z[i])]).collect();
+    let keys=x.iter().enumerate().map(|(i,x)| -> Result<V3,String> {
+        Ok([finite_f32(x)?, match y { Some(y)=>finite_f32(&y[i])?, None=>0.0 }, finite_f32(&z[i])?])
+    }).collect::<Result<Vec<_>,_>>()?;
     let rotations=k["rotation"].as_array().ok_or("rotation keys")?.iter()
-        .map(|r|[f32_of(&r["x"]),f32_of(&r["y"]),f32_of(&r["z"]),f32_of(&r["w"])]).collect::<Vec<_>>();
+        .map(|r| -> Result<Q,String> {
+            Ok([finite_f32(&r["x"])?,finite_f32(&r["y"])?,finite_f32(&r["z"])?,finite_f32(&r["w"])?])
+        }).collect::<Result<Vec<_>,_>>()?;
     if rotations.is_empty() { return Err("empty rotation keys".into()); }
     Ok((keys,rotations))
 }
@@ -254,5 +258,21 @@ fn mul_f32_exact(a:f64,b:f64)->f32 {
             return [((1.0-f(yy,zz,1.0))*l64) as f32+o[0],(f(x2*y,z2*w,1.0)*l64) as f32+o[1],(f(x2*z,y2*w,-1.0)*l64) as f32+o[2]];
         }
         [(1.0-(yy+zz))*l+o[0],(x2*y+z2*w)*l+o[1],(x2*z-y2*w)*l+o[2]]
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn malformed_lane_coordinates_and_rotations_are_errors() {
+        for (x,w) in [(json!({"float32_hex":"7f800000"}),json!(1)),
+                       (json!(0),json!("bad"))] {
+            let a=Assets {root:json!({"lane_assets":{"x":{"objects":[{"fields":{"key":{
+                "valueX":[x],"valueZ":[0],"rotation":[{"x":0,"y":0,"z":0,"w":w}]
+            }}}]}}})};
+            assert!(lane_keys(&a,"x").is_err());
+        }
     }
 }

@@ -218,6 +218,31 @@ def prepare(viewer):
     audit_graph(viewer)
 
 
+def live_directory_card(viewer):
+    """Build the social view from current regional ownership, not a cached card."""
+    if not complete(viewer):
+        return None
+    st = state.get_state(viewer)
+    card = directory.build_card(viewer, st)
+    if not card:
+        return None
+    # The directory builder copies the selected IDs, including JP slot arrays.
+    # A formerly selected item may have since left this account's inventory.
+    supports = {c.get("support_card_id") for c in st.get(collection.SUPPORT_CARD_KEY, [])}
+    veterans = {c.get("trained_chara_id") for c in st.get(trained_chara.ROSTER_KEY, [])}
+    if card.get("support_card_id") not in supports:
+        card["support_card_id"] = 0
+        card.pop("user_support_card", None)
+    if card.get("partner_chara_id") not in veterans:
+        card["partner_chara_id"] = 0
+        card.pop("user_trained_chara", None)
+    for key, owned in (("support_card_id_array", supports),
+                       ("partner_chara_id_array", veterans)):
+        if key in card:
+            card[key] = [cid if cid in owned else 0 for cid in card[key]]
+    return card
+
+
 def summaries(viewer):
     """Always use the lender's live inventory, never stale directory copies."""
     viewer = str(viewer)
@@ -226,8 +251,7 @@ def summaries(viewer):
     for other in social.following(viewer):
         if other == viewer or not complete(other):
             continue
-        st = state.get_state(other)
-        card = directory.build_card(other, st)
+        card = live_directory_card(other)
         if not card:
             continue
         cid = prefs.get(other) or card.get("support_card_id")
@@ -236,6 +260,7 @@ def summaries(viewer):
             card["support_card_id"] = cid
             card["user_support_card"] = support
         else:
+            card["support_card_id"] = 0
             card.pop("user_support_card", None)
         result.append(directory.summary(other, card, social.friend_data(viewer, other)["state"]))
     return result

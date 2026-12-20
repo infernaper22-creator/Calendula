@@ -565,9 +565,11 @@ def _visible_gacha_ids() -> set[int] | None:
         return None
 
 
-def handle_index(payload: dict) -> dict:
-    viewer_id = payload["viewer_id"]
-    full_state = state_store.get_state(viewer_id) or {}
+SEEN_BANNERS_KEY = "local_seen_banner_ids"
+
+
+def visible_banner_ids(full_state: dict) -> list[int]:
+    """Single read-only selector for the list and its unread indicator."""
     pity = full_state.get(PITY_KEY) or {}
     # EVERY banner that actually has a card pool -- the real server only lists
     # the handful currently running, but on a private server there's no reason
@@ -639,6 +641,19 @@ def handle_index(payload: dict) -> dict:
     # the listing can't replay the pull.
     once_ids = _once_only_banners()
     ids = [gid for gid in ids if gid not in once_ids or not (pity.get(str(gid)) or 0)]
+    return ids
+
+
+def has_unseen_banners(full_state: dict) -> bool:
+    seen = set(full_state.get(SEEN_BANNERS_KEY) or ())
+    return any(gid not in seen for gid in visible_banner_ids(full_state))
+
+
+def handle_index(payload: dict) -> dict:
+    viewer_id = payload["viewer_id"]
+    full_state = state_store.get_state(viewer_id) or {}
+    pity = full_state.get(PITY_KEY) or {}
+    ids = visible_banner_ids(full_state)
     # prize_selected_* used to be hardcoded 0 because nothing set them; they
     # are now whatever gacha/select_prize stored for that banner.
     picks = full_state.get(PRIZE_PICK_KEY) or {}
@@ -648,12 +663,19 @@ def handle_index(payload: dict) -> dict:
              "is_campaign_draw_enable_single": 0,
              "is_campaign_draw_enable_multi": 0, "remain_stock_num_single": 0,
              "remain_stock_num_multi": 0, "web_text": ""} for gid in ids]
-    return {"response_code": 1, "data_headers": {"result_code": 1, "notifications": {}},
+    # Construct the response before acknowledging the visit. Only the
+    # banners actually returned become seen; login itself never marks them.
+    response = {"response_code": 1, "data_headers": {"result_code": 1, "notifications": {}},
             "data": {"gacha_info_list": info,
                      "limit_item_info": {
                          "expired_limit_item_list": [],
                          "limit_item_list": [limit_item_info(full_state, g) for g in pity],
                          "reward_summary_info": None}}}
+    seen = set(full_state.get(SEEN_BANNERS_KEY) or ())
+    if not set(ids).issubset(seen):
+        full_state[SEEN_BANNERS_KEY] = sorted(seen | set(ids))
+        state_store.save_state(viewer_id, full_state)
+    return response
 
 
 def handle_limit_exchange(payload: dict) -> dict:

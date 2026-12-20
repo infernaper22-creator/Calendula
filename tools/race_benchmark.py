@@ -43,7 +43,11 @@ def choose_courses(rows):
     return list(dict.fromkeys(vals[i] for i in (0, len(vals)//2, len(vals)-1)))
 
 
-def build_cases(md, exact, selected=None, skill_ids=None):
+def build_cases(md, exact, selected=None, skill_ids=None, runner_counts=None, mixed=False):
+    runner_counts = [4] if runner_counts is None else list(runner_counts)
+    if (not runner_counts or len(set(runner_counts)) != len(runner_counts)
+            or any(type(n) is not int or not 1 <= n <= 18 for n in runner_counts)):
+        raise ValueError("runner counts must be distinct integers in 1..18")
     rows = md.query("""SELECT DISTINCT c.id,c.distance FROM race_course_set c
         JOIN race r ON r.course_set=c.id JOIN race_instance i ON i.race_id=r.id
         WHERE c.distance>0 ORDER BY c.distance,c.id""")
@@ -69,18 +73,27 @@ def build_cases(md, exact, selected=None, skill_ids=None):
         if instance is None:
             raise ValueError(f"course {course} has no local instance")
         for seed in SEEDS:
-            for equipped in ([False, True] if skill_ids else [False]):
-                horses = [
-                    {"speed": 600+100*i, "stamina": 300+200*i, "power": 600+50*i,
-                     "guts": 450, "wisdom": 500, "running_style": i+1, "motivation": 3,
-                     "viewer_id": int(i == 0),
-                     "skill_array": [{"skill_id": sid, "level": 1} for sid in skill_ids] if equipped else []}
-                    for i in range(4)]
-                gates = [3, 1, 4, 2]
-                raw, order = exact.build_input(horses, course, 1, 1, 1, seed, gates,
-                                               race_context={"race_instance_id": instance["id"]})
-                result.append({"name": f"{course}-{seed}-{'equipped' if equipped else 'empty'}",
-                               "input": raw, "gates": gates, "order": order})
+            for count in runner_counts:
+                variants = ["empty", "equipped"] if skill_ids else ["empty"]
+                if mixed and skill_ids:
+                    variants.append("mixed")
+                for variant in variants:
+                    horses = []
+                    for i in range(count):
+                        # Keep the original four-runner inputs byte-compatible.
+                        j = i % 4
+                        ids = skill_ids if variant == "equipped" else (
+                            skill_ids[:1 + i % len(skill_ids)] if variant == "mixed" and i % 2 == 0 else [])
+                        horses.append({"speed": 600+100*j, "stamina": 300+200*j, "power": 600+50*j,
+                            "guts": 450, "wisdom": 500, "running_style": j+1, "motivation": 3,
+                            "viewer_id": int(i == 0),
+                            "skill_array": [{"skill_id": sid, "level": 1} for sid in ids]})
+                    gates = [3, 1, 4, 2] if count == 4 else list(range(count, 0, -1))
+                    raw, order = exact.build_input(horses, course, 1, 1, 1, seed, gates,
+                                                   race_context={"race_instance_id": instance["id"]})
+                    suffix = variant if count == 4 else f"{count}r-{variant}"
+                    result.append({"name": f"{course}-{seed}-{suffix}",
+                                   "input": raw, "gates": gates, "order": order})
     return result
 
 
@@ -255,6 +268,8 @@ def main():
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--course", type=int, action="append")
     parser.add_argument("--skill", type=int, action="append")
+    parser.add_argument("--runners", type=int, action="append", help="Synthetic roster size 1..18; repeat for more sizes")
+    parser.add_argument("--mixed-skills", action="store_true", help="Add mixed equipped/unequipped roster cases")
     parser.add_argument("--repeats", type=int, default=2, choices=range(2, 6))
     parser.add_argument("--baseline", type=Path, help="Replay exact corpus of successful prior report")
     parser.add_argument("--output", type=Path, required=True, help="New JSON report; never overwrites")
@@ -264,8 +279,8 @@ def main():
             raise ValueError("output must be a new file in an existing directory")
         if args.region == "jp" and args.master is None:
             raise ValueError("JP requires explicit --master; never substitutes Global master")
-        if args.baseline and (args.course or args.skill):
-            raise ValueError("baseline already defines inputs; --course/--skill cannot be combined")
+        if args.baseline and (args.course or args.skill or args.runners or args.mixed_skills):
+            raise ValueError("baseline already defines inputs; cannot combine with corpus options")
         master = (args.master or ROOT / "master.mdb").resolve(strict=True)
         assets = (args.assets or SERVER / "data" /
                   ("race_param_define_global.json" if args.region == "global" else "race_param_define.json")).resolve(strict=True)
@@ -288,7 +303,7 @@ def main():
             from app.simulation import race_exact_engine as exact
             try:
                 with custom_support.use_pack(""):
-                    cases = baseline["cases"] if baseline is not None else build_cases(md, exact, args.course, args.skill)
+                    cases = baseline["cases"] if baseline is not None else build_cases(md, exact, args.course, args.skill, args.runners, args.mixed_skills)
                     report = run_benchmark(cases, lambda c: execute_case(c, exact), args.repeats,
                                            info, baseline, lambda x: print(x, flush=True))
             finally:

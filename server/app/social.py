@@ -1042,8 +1042,14 @@ def open_request(circle_id, viewer_id, item_id: int) -> dict:
                         time.localtime(time.time() + REQUEST_WINDOW_SECONDS))
     with _lock, _connect() as conn:
         conn.execute(
-            "DELETE FROM circle_item_request WHERE viewer_id = ? AND received = 0", (me,)
+            "DELETE FROM circle_item_request WHERE viewer_id = ? AND received = 0"
+            " AND NOT EXISTS (SELECT 1 FROM circle_item_donate d"
+            " WHERE d.request_id = circle_item_request.request_id)", (me,)
         )
+        # Expire the replaced request without deleting unclaimed donations.
+        conn.execute(
+            "UPDATE circle_item_request SET end_time = MIN(end_time, ?) "
+            "WHERE viewer_id = ? AND received = 0", (now(), me))
         cur = conn.execute(
             "INSERT INTO circle_item_request (circle_id, viewer_id, item_id, end_time)"
             " VALUES (?,?,?,?)", (cid, me, int(item_id), end),
@@ -1088,18 +1094,30 @@ def donations_for_circle(circle_id) -> list:
              "create_time": r["create_time"]} for r in rows]
 
 
-def add_donation(circle_id, request_id, viewer_id, item_num: int) -> dict:
-    stamp = now()
+def add_donations(circle_id, viewer_id, plan):
+    """Revalidate and insert a whole batch in one social transaction."""
+    cid, donor, stamp = int(circle_id), str(viewer_id), now()
+    if not plan or len({rid for rid, _iid, _n in plan}) != len(plan):
+        return None
     with _lock, _connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO circle_item_donate (circle_id, request_id, viewer_id,"
-            " item_num, create_time) VALUES (?,?,?,?,?)",
-            (int(circle_id), int(request_id), str(viewer_id), int(item_num), stamp),
-        )
-        did = cur.lastrowid
-    return {"donate_id": did, "request_id": int(request_id),
-            "viewer_id": _wire_id(viewer_id), "item_num": int(item_num),
-            "create_time": stamp}
+        for rid, iid, number in plan:
+            row = conn.execute(
+                "SELECT * FROM circle_item_request WHERE request_id = ?", (rid,)
+            ).fetchone()
+            if (row is None or row["circle_id"] != cid or row["received"]
+                    or row["viewer_id"] == donor or row["item_id"] != iid
+                    or row["end_time"] <= stamp or number <= 0):
+                return None
+        out = []
+        for rid, _iid, number in plan:
+            cur = conn.execute(
+                "INSERT INTO circle_item_donate (circle_id, request_id, viewer_id,"
+                " item_num, create_time) VALUES (?,?,?,?,?)",
+                (cid, rid, donor, number, stamp))
+            out.append({"donate_id": cur.lastrowid, "request_id": rid,
+                        "viewer_id": _wire_id(donor), "item_num": number,
+                        "create_time": stamp})
+        return out
 
 
 def donated_today(viewer_id) -> int:
@@ -1122,7 +1140,9 @@ def collect_requests(viewer_id) -> list:
     with _lock, _connect() as conn:
         reqs = conn.execute(
             "SELECT request_id, item_id FROM circle_item_request"
-            " WHERE viewer_id = ? AND received = 0", (me,)
+            " WHERE viewer_id = ? AND received = 0"
+            " AND EXISTS (SELECT 1 FROM circle_item_donate d"
+            " WHERE d.request_id = circle_item_request.request_id)", (me,)
         ).fetchall()
         if not reqs:
             return []

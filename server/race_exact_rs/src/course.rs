@@ -1,4 +1,4 @@
-use crate::data::{Assets, f32_of};
+use crate::data::{Assets, finite_f32};
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -15,7 +15,7 @@ pub struct Course {
 impl Course {
     pub fn load(assets: &Assets, id: i32) -> Result<Self, String> {
         let cs = assets.course_set(id);
-        if cs.is_null() { return Err(format!("missing Global course {id}")); }
+        if cs.is_null() { return Err(format!("missing course {id} in {}", assets.root["source_region"])); }
         let m = &cs["master"];
         let mut c = Self { id, distance: m["distance"].as_i64().ok_or("course distance")? as f32,
             ground: m["ground"].as_i64().ok_or("course ground")? as i32,
@@ -23,13 +23,16 @@ impl Course {
             lane_max: m["float_lane_max"].as_i64().ok_or("course lane maximum")? as f32 * 0.0001,
             master: m.clone(), events: vec![], corners: vec![], straights: vec![], slopes: vec![],
             first_move: 0.0, empty_in_move: false };
+        if c.distance <= 0.0 || c.lane_max < 0.0 {
+            return Err(format!("course {id}: invalid distance or lane maximum"));
+        }
         let mut pending: Option<(f32, i32)> = None;
         for object in cs["event_asset"]["objects"].as_array().ok_or("course events")? {
             for p in object["fields"]["courseParams"].as_array().ok_or("courseParams")? {
                 let e = Event { kind: p["_paramType"].as_i64().ok_or("event type")? as i32,
-                    distance: f32_of(&p["_distance"]),
+                    distance: finite_f32(&p["_distance"]).map_err(|e|format!("course {id}: event distance: {e}"))?,
                     values: p["_values"].as_array().ok_or("event values")?.iter()
-                        .map(|v| v.as_i64().unwrap() as i32).collect() };
+                        .map(|v| v.as_i64().and_then(|n|i32::try_from(n).ok()).ok_or("invalid course event integer")).collect::<Result<Vec<_>,_>>()? };
                 match (e.kind, e.values.as_slice()) {
                     (0, [number, rest @ ..]) => c.corners.push(Segment { start: e.distance,
                         end: e.distance + rest.first().copied().unwrap_or(200) as f32,
@@ -77,5 +80,34 @@ impl Course {
     }
     pub fn final_corner(&self) -> Option<&Segment> {
         self.corners.iter().rev().find(|s| s.number > 3 && self.distance-s.start <= 1000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn assets(distance: i32, lane: i32, event_distance: Value, value: Value) -> Assets {
+        Assets { root: json!({"source_region":"JP","course_sets":{"1":{
+            "master":{"distance":distance,"ground":1,"turn":1,"float_lane_max":lane},
+            "event_asset":{"objects":[{"fields":{"courseParams":[
+                {"_paramType":11,"_distance":event_distance,"_values":[100,value]}
+            ]}}]}
+        }}}) }
+    }
+    #[test]
+    fn invalid_course_distance_lane_and_events_are_errors() {
+        for (d,lane,e,v) in [(0,10000,json!(0),json!(10)),(1000,-1,json!(0),json!(10)),
+             (1000,10000,json!({"float32_hex":"7fc00000"}),json!(10)),
+             (1000,10000,json!(0),json!("bad")), (1000,10000,json!(0),json!(4294967296_i64))] {
+            assert!(Course::load(&assets(d,lane,e,v),1).is_err());
+        }
+    }
+    #[test]
+    fn finite_geometry_retains_segment_values() {
+        let c=Course::load(&assets(1200,10000,json!(100),json!(10)),1).unwrap();
+        assert_eq!(c.distance,1200.0);
+        assert_eq!(c.slopes[0].start,100.0);
+        assert_eq!(c.slopes[0].end,110.0);
     }
 }

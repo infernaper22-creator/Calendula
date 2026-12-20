@@ -79,7 +79,10 @@ def autoload() -> None:
     for mod in _FEATURE_MODULES:
         try:
             importlib.import_module(mod)
-        except ModuleNotFoundError:
-            pass          # feature not built yet -- fine
+        except ModuleNotFoundError as exc:
+            if exc.name == mod:
+                log.warning("registry: optional module missing: %s", mod)
+            else:
+                log.exception("registry: dependency missing while loading %s", mod)
         except Exception:
             log.exception("registry: failed to load %s", mod)

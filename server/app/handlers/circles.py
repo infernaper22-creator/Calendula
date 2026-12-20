@@ -1059,24 +1059,45 @@ def _donate(viewer_id, request_ids, item_counts) -> dict:
     if circle is None:
         return _refuse(ResultCode.CIRCLE_NOT_BELONG)
     full_state = state_store.get_state(viewer_id) or {}
-    wanted = [(int(c.get("item_id")), int(c.get("number") or 0)) for c in item_counts]
-    for item_id, number in wanted:
-        if number <= 0 or shop.item_count(full_state, item_id) < number:
+    wanted = {}
+    if not isinstance(request_ids, list) or not isinstance(item_counts, list):
+        return _refuse(ResultCode.CIRCLE_DONATE_FAILED)
+    for c in item_counts:
+        if not isinstance(c, dict):
             return _refuse(ResultCode.CIRCLE_DONATE_FAILED)
+        iid = shop._positive_quantity(c.get("item_id"))
+        number = shop._positive_quantity(c.get("number"))
+        if iid is None or number is None or iid in wanted:
+            return _refuse(ResultCode.CIRCLE_DONATE_FAILED)
+        wanted[iid] = number
+    ids = [shop._positive_quantity(rid) for rid in request_ids]
+    if None in ids or len(ids) != len(set(ids)) or not ids or not wanted:
+        return _refuse(ResultCode.CIRCLE_DONATE_FAILED)
 
-    donations = []
-    for rid in request_ids:
+    # Validate the aggregate cost instead of checking each item only once.
+    plan = []
+    totals = {}
+    for rid in ids:
         row = social.request_row(rid)
-        if row is None or row["circle_id"] != circle["circle_id"] or row["received"]:
-            continue
-        # The donated amount is whatever the donor offered for that item.
-        number = next((n for iid, n in wanted if iid == row["item_id"]), 0)
+        if (row is None or row["circle_id"] != circle["circle_id"]
+                or row["received"] or str(row["viewer_id"]) == str(viewer_id)
+                or row["end_time"] <= social.now()):
+            return _refuse(ResultCode.CIRCLE_NO_ITEM_REQUEST)
+        iid = row["item_id"]
+        number = wanted.get(iid, 0)
         if number <= 0:
-            continue
-        shop.add_item(full_state, row["item_id"], -number)
-        donations.append(social.add_donation(circle["circle_id"], rid, viewer_id, number))
-    if not donations:
+            return _refuse(ResultCode.CIRCLE_DONATE_FAILED)
+        totals[iid] = totals.get(iid, 0) + number
+        plan.append((rid, iid, number))
+    if totals.keys() != wanted.keys() or any(
+            shop.item_count(full_state, iid) < n for iid, n in totals.items()):
+        return _refuse(ResultCode.CIRCLE_DONATE_FAILED)
+    # Social storage rechecks all rows together, including concurrent receives.
+    donations = social.add_donations(circle["circle_id"], viewer_id, plan)
+    if donations is None:
         return _refuse(ResultCode.CIRCLE_NO_ITEM_REQUEST)
+    for iid, number in totals.items():
+        shop.add_item(full_state, iid, -number)
     state_store.save_state(viewer_id, full_state)
     # +10 circle points PER DONATION (social.POINT_PER_DONATION), which is what
     # circle_ranking_this_month/get_ranking_top report. add_circle_point existed
@@ -1094,7 +1115,7 @@ def _donate(viewer_id, request_ids, item_counts) -> dict:
         # involved, so the client's inventory badge updates without a reload.
         "current_item_data_array": [
             {"item_id": iid, "number": shop.item_count(full_state, iid)}
-            for iid, _n in wanted],
+            for iid in wanted],
         # The circle points are credited above; this is the ITEM payout to the
         # donor, which the real server does not make for donating (the giver
         # gives). Honestly empty rather than an invented reward -- and the
@@ -1120,10 +1141,14 @@ def handle_donate(payload: dict) -> dict:
     """The singular form dump.cs carries (CircleItemRequestDonate), distinct
     from donate_multiple. Same operation on one request; accepts either the
     singular or the array field names."""
-    rid = payload.get("request_id")
+    from . import shop
+    raw_rid = payload.get("request_id")
+    rid = shop._positive_quantity(raw_rid)
+    if raw_rid is not None and rid is None:
+        return _refuse(ResultCode.CIRCLE_DONATE_FAILED)
     items = payload.get("client_item_data_array")
     if items is None and payload.get("item_id"):
-        items = [{"item_id": payload["item_id"], "number": payload.get("number") or 1}]
+        items = [{"item_id": payload["item_id"], "number": payload.get("number", 1)}]
     elif items is None and rid is not None:
         # dump.cs CircleItemRequestDonateRequest{request_id, item_num,
         # client_own_num}: the singular form names no item at all -- the
@@ -1131,7 +1156,7 @@ def handle_donate(payload: dict) -> dict:
         row = social.request_row(rid)
         if row is not None:
             items = [{"item_id": row["item_id"],
-                      "number": payload.get("item_num") or 1}]
+                      "number": payload.get("item_num", 1)}]
     out = _donate(payload["viewer_id"],
                   [rid] if rid else (payload.get("request_id_array") or []),
                   items or [])
@@ -1161,8 +1186,9 @@ def handle_receive(payload: dict) -> dict:
     for d in collected:
         item_id = d.pop("item_id", None)
         if item_id:
-            shop.add_item(full_state, item_id, d["item_num"])
-            gained[item_id] = gained.get(item_id, 0) + d["item_num"]
+            before = shop.item_count(full_state, item_id)
+            credited = max(0, shop.add_item(full_state, item_id, d["item_num"]) - before)
+            gained[item_id] = gained.get(item_id, 0) + credited
     state_store.save_state(viewer_id, full_state)
     return _ok({
         "circle_item_donate_array": collected,

@@ -65,3 +65,19 @@ fn stopping_only_timed_values_does_not_commit_them() {
     m.update_timed(0.5);
     assert_eq!(m.apply(23,10.0),10.0);
 }
+
+#[test]
+fn independent_timers_do_not_cross_owners_or_consume_persistent_values() {
+    let mut m=Modifiers::default();
+    m.add_timed(6,0.25,Add,1,false,0.125);
+    m.add_timed(6,0.5,Add,2,false,0.25);
+    m.add(6,2.0,Add,3,false);
+    m.add(6,8.0,Add,2,true);
+    assert_eq!(m.consume(6,0.0),8.0);
+    assert_eq!(m.consume(6,0.0),0.0);
+    m.stop(1);
+    m.update_timed(0.125);
+    assert_eq!(m.apply(6,0.0),2.5);
+    m.update_timed(0.125);
+    assert_eq!(m.apply(6,0.0),2.0);
+}

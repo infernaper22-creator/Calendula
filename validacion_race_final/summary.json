@@ -1,0 +1,79 @@
+{
+  "status": "passed",
+  "stages": [
+    {
+      "stage": "python",
+      "exit_code": 0,
+      "seconds": 12.1,
+      "log": "python.log"
+    },
+    {
+      "stage": "rust_test",
+      "exit_code": 0,
+      "seconds": 17.28,
+      "log": "rust_test.log"
+    },
+    {
+      "stage": "rust_build",
+      "exit_code": 0,
+      "seconds": 0.17,
+      "log": "rust_build.log"
+    },
+    {
+      "stage": "benchmark",
+      "exit_code": 0,
+      "seconds": 62.35,
+      "log": "benchmark.log"
+    }
+  ],
+  "previous": {
+    "stress_cases": 72,
+    "integrity_cases": 12,
+    "integrity_is_subset": true,
+    "environment": {
+      "region": "global",
+      "master_sha256": "4ac9d11718e746034f5cbec21440008f7e3a3b419e313487ea2d4880a94ce66b",
+      "assets_sha256": "1056534cefdbeaeb5f5fcbeedf2f316582afa012fa1a5cb9bb3c1833533d2ee1",
+      "executable_sha256": "875ed2cdaae673f143dcf8cd3264367c99ce24d777853fb7880f03f9afe800f3",
+      "adapter_sha256": "f698db8b4a29beffdae875abaa5d9ecd01b6c2e2819beb1a868619892d5f793d"
+    }
+  },
+  "benchmark": {
+    "status": "passed",
+    "cases": 72,
+    "attempts": {
+      "ok": 144
+    },
+    "changed_or_missing": [],
+    "observed_skill_ids": [
+      "200011",
+      "200012",
+      "200013"
+    ],
+    "skill_events": 891,
+    "targeted_events": 0,
+    "backwards_samples": 0,
+    "negative_speed_samples": 0,
+    "unsupported": {
+      "client:overtake_lane_search": 72,
+      "client:post_goal_targets": 72,
+      "events:score": 72,
+      "results:defeat": 72,
+      "server:CompeteFight": 72,
+      "server:CompeteTop": 72,
+      "server:ConservePower": 72,
+      "server:PaseMaker": 72,
+      "skills:additional_activation": 72,
+      "skills:event_target_flags": 72,
+      "skills:random_reservations": 72
+    },
+    "environment": {
+      "region": "global",
+      "master_sha256": "4ac9d11718e746034f5cbec21440008f7e3a3b419e313487ea2d4880a94ce66b",
+      "assets_sha256": "1056534cefdbeaeb5f5fcbeedf2f316582afa012fa1a5cb9bb3c1833533d2ee1",
+      "executable_sha256": "b3feacaa6973f20fb6bd040409d489036fc21badc4fb9a7db503d427fb9e0095",
+      "adapter_sha256": "f698db8b4a29beffdae875abaa5d9ecd01b6c2e2819beb1a868619892d5f793d"
+    },
+    "environment_errors": []
+  }
+}

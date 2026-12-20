@@ -178,8 +178,10 @@ def retire(full_state: dict, roster: list, ids) -> tuple[list, list]:
     horses counted) moves to the hidden store, the rest are deleted. The
     caller drops all of `ids` from the roster. Returns (kept_hidden,
     deleted) and records it in LAST_RETIRE."""
+    from . import trained_chara
     doomed = set(ids)
     horses = pool(full_state, roster)
+    trained_chara.remember_career_ids(full_state, list(roster) + hidden(full_state))
     in_top = {rec.get("trained_chara_id") for rec, _ in ranked(horses)}
     store = full_state.setdefault(HIDDEN_KEY, [])
     kept, deleted = [], []

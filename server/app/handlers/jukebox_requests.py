@@ -359,7 +359,9 @@ def handle_exec_like(payload: dict) -> dict:
     if target:
         entry = next((h for h in history
                       if h.get("request_id") == request_id
-                      and h.get("requester_id") == target), None)
+                      and social._wire_id(h.get("requester_id") or 0) == target), None)
+        if entry is None:
+            return _refuse()
     if entry is None:
         entry = next((h for h in history
                       if h.get("request_id") == request_id), None)

@@ -129,6 +129,16 @@ def _recommend_ids(viewer_id, full_state: dict, reroll: bool = False) -> list:
 # Every profile for both lists comes from the single user_info_summary_list.
 
 
+def _live_cards(viewer_ids):
+    from .. import player_profiles
+    result = {}
+    for vid in dict.fromkeys(str(v) for v in viewer_ids):
+        card = player_profiles.live_directory_card(vid)
+        if card is not None:
+            result[vid] = card
+    return result
+
+
 def build_index(viewer_id, full_state: dict, injected: list) -> dict:
     """friend/index's data payload. Shared with user_profile.handle_friend_index,
     which owns the endpoint registration and the last_friend_checked_time
@@ -147,16 +157,16 @@ def build_index(viewer_id, full_state: dict, injected: list) -> dict:
     followers = social.followers(me)
     recommends = _recommend_ids(me, full_state)
 
-    # One bulk query for everyone shown, friends and recommends together.
+    # Reuse the authoritative followed summaries rather than rebuilding them.
     wanted = [str(e["friend_viewer_id"]) for e in friends] + recommends
-    cards = directory.cards_for(wanted)
+    live = {str(s["viewer_id"]): s for s in player_profiles.summaries(me)}
+    cards = {**live, **_live_cards(vid for vid in wanted if vid not in live)}
 
     # A followed account with no directory card (never actually played) still
     # belongs in friend_list -- the edge is real -- but has no profile to put
     # in the summary list. The client tolerates that; it is the same
     # relation-without-profile case recommend_list is built on.
     state_by_id = {str(e["friend_viewer_id"]): e["state"] for e in friends}
-    live = {str(s["viewer_id"]): s for s in player_profiles.summaries(me)}
     summaries = [live.get(vid) or directory.summary(vid, cards[vid], state_by_id[vid])
                  for vid in (str(e["friend_viewer_id"]) for e in friends)
                  if vid in cards]
@@ -258,7 +268,7 @@ def handle_renew_recommend_list(payload: dict) -> dict:
     full_state = state_store.get_state(viewer_id) or {}
     recommends = _recommend_ids(viewer_id, full_state, reroll=True)
     state_store.save_state(viewer_id, full_state)
-    cards = directory.cards_for(recommends)
+    cards = _live_cards(recommends)
     return _ok({
         "recommend_list": [{"friend_viewer_id": social._wire_id(vid),
                             "state": social.STATE_NONE,
@@ -281,7 +291,7 @@ def handle_simple_search(payload: dict) -> dict:
     target = _target(payload)
     if target is None or target == str(viewer_id):
         return _refuse()
-    cards = directory.cards_for([target])
+    cards = _live_cards([target])
     card = cards.get(target)
     if card is None:
         # No such account, or one that has never played. Refusing is what

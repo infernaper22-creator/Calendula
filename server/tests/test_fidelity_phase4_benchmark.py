@@ -48,6 +48,21 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual({c["input"]["seed"] for c in first}, set(bench.SEEDS))
         self.assertTrue(any(c["input"]["horses"][0]["skill_array"] for c in first))
 
+    def test_expanded_corpus_preserves_default_and_validates_sizes(self):
+        default = bench.build_cases(md, exact)
+        expanded = bench.build_cases(md, exact, runner_counts=[1, 4, 9, 18], mixed=True)
+        self.assertEqual(len(expanded), 72)
+        bench.check_cases(expanded, region.CURRENT_REGION.get())
+        self.assertEqual({len(c["input"]["horses"]) for c in expanded}, {1,4,9,18})
+        matched = [c for c in expanded if c["name"] in {x["name"] for x in default}]
+        self.assertEqual(matched, default)
+        mixed = next(c for c in expanded if len(c["input"]["horses"]) == 18 and c["name"].endswith("-mixed"))
+        self.assertTrue(any(h["skill_array"] for h in mixed["input"]["horses"]))
+        self.assertTrue(any(not h["skill_array"] for h in mixed["input"]["horses"]))
+        for sizes in ([], [0], [19], [4,4], [True]):
+            with self.assertRaises(ValueError):
+                bench.build_cases(md, exact, runner_counts=sizes)
+
     def test_permutation_and_region_preflight(self):
         c = fixture_case()
         with self.assertRaisesRegex(ValueError, "region"):

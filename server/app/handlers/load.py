@@ -386,6 +386,14 @@ def handle_load_index(payload: dict) -> dict:
         import time as _time
         from . import presents, missions
         full_state = _reload_state(viewer_id, full_state)
+        # Derive the existing badge from exactly the catalog the local menu
+        # can return, not from the original account snapshot.
+        from . import gacha
+        try:
+            badge["new_gacha_flag"] = int(gacha.has_unseen_banners(full_state))
+        except Exception:
+            log.exception("load/index: Scout novelty unavailable")
+            badge["new_gacha_flag"] = 0
         badge["present_num"] = len(presents._pending(full_state, int(_time.time())))
         mission_list = missions.build_mission_list(viewer_id, full_state)
         badge["mission_num"] = sum(

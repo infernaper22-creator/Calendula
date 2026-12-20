@@ -96,6 +96,7 @@ pub struct Simulator<'a> {
 }
 impl<'a> Simulator<'a> {
     pub fn new(mut input:RaceIn,master:&'a Master,assets:&'a Assets,trace:bool)->Result<Self,String> {
+        let _cache_scope=crate::data::ParamCacheScope::new();
         let expected_region=match input.region.as_deref() {
             Some("jp")=>"JP", None|Some("global")=>"Global",
             Some(region)=>return Err(format!("unknown race region {region}")),
@@ -109,10 +110,12 @@ impl<'a> Simulator<'a> {
         if input.seed_mode=="logged" && input.seed!=input.logged_seed {return Err("logged seed was substituted".into());}
         if !(1..=4).contains(&input.ground_condition) {return Err("ground condition outside 1..4".into());}
         input.horses.sort_by_key(|h|h.frame_order);
-        for (i,h) in input.horses.iter().enumerate() {
+        for (i,h) in input.horses.iter_mut().enumerate() {
             if h.frame_order!=i as i32+1 || !(1..=4).contains(&h.running_style) {
                 return Err("runners require contiguous gates and running styles 1..4".into());
             }
+            normalize_skill_refs(&mut h.skill_array)
+                .map_err(|e|format!("runner gate {}: {e}",h.frame_order))?;
         }
         let course=Course::load(assets,input.course_set)?;
         let geometry=Geometry::load(assets,&course,input.region.as_deref()==Some("jp"))?;
@@ -2240,6 +2243,7 @@ impl<'a> Simulator<'a> {
         }).collect()
     }
     pub fn run(mut self,max_ticks:usize)->Result<Value,String> {
+        let _cache_scope=crate::data::ParamCacheScope::new();
         self.tick(0.0);let mut frames=vec![self.record()];let mut interval=0.0;let mut all=false;
         // Handler scoring needs complete rushing episodes, including between wire samples.
         // These observations do not enter the race wire or any physics calculation.
@@ -2299,6 +2303,41 @@ impl<'a> Simulator<'a> {
             "provenance":{"replay_sha":self.input.replay_sha,"logged_seed":self.input.logged_seed,
                 "seed":self.input.seed,"seed_mode":self.input.seed_mode,"region":region,"input_sha256":self.input.input_sha256},
             "diagnostics":{"parity_verified":false,"unsupported":self.unsupported,"rng_calls":self.random.calls(),"rng_trace":self.random.trace}}))
+    }
+}
+
+// Each runner/skill/detail has one owner identifier and one activation state.
+// Duplicate identical records would otherwise share an owner and apply twice.
+// Conflicting levels cannot be resolved without inventing inventory state.
+fn normalize_skill_refs(skills:&mut Vec<crate::data::SkillRef>)->Result<(),String> {
+    let mut seen=HashMap::new();
+    for skill in skills.iter() {
+        if let Some(level)=seen.insert(skill.skill_id,skill.level) {
+            if level!=skill.level {return Err(format!("conflicting levels for skill {}",skill.skill_id));}
+        }
+    }
+    seen.clear();
+    skills.retain(|skill|seen.insert(skill.skill_id,skill.level).is_none());
+    Ok(())
+}
+
+#[cfg(test)]
+mod input_skill_tests {
+    use super::*;
+    use crate::data::SkillRef;
+    fn skill(id:i32,level:i32)->SkillRef {SkillRef {skill_id:id,level}}
+    #[test]
+    fn repeated_identical_skill_records_preserve_first_occurrence() {
+        let mut skills=vec![skill(9,1),skill(3,2),skill(9,1),skill(7,1),skill(3,2)];
+        normalize_skill_refs(&mut skills).unwrap();
+        assert_eq!(skills.iter().map(|s|(s.skill_id,s.level)).collect::<Vec<_>>(),vec![(9,1),(3,2),(7,1)]);
+    }
+    #[test]
+    fn conflicting_skill_levels_are_rejected_without_partial_mutation() {
+        let mut skills=vec![skill(9,1),skill(9,2),skill(3,1)];
+        assert!(normalize_skill_refs(&mut skills).is_err());
+        assert_eq!(skills.len(),3);
+        assert_eq!(skills[1].level,2);
     }
 }
 

@@ -67,7 +67,7 @@ def _songs(*kinds) -> list:
     return [s for s in table() if s["kind"] in kinds]
 
 
-@functools.lru_cache(maxsize=None)
+@master_data.context_cache(maxsize=1024)
 def _release(music_id: int):
     """This region's live_data start_date for the song, or None if absent."""
     row = master_data.query_one(
@@ -77,7 +77,8 @@ def _release(music_id: int):
 
 def _available(music_id: int) -> bool:
     start = _release(int(music_id))
-    return start is not None and start <= time.time()
+    from . import patch
+    return start is not None and start <= patch._servertime()
 
 
 def _now() -> str:
@@ -118,7 +119,7 @@ def _grant_first(full_state: dict, music_ids) -> dict | None:
 
 # ---------------------------------------------------------- career races ---
 
-@functools.lru_cache(maxsize=None)
+@master_data.context_cache(maxsize=4096)
 def _program_race(program_id: int):
     row = master_data.query_one(
         "SELECT p.race_instance_id, r.grade FROM single_mode_program p "
