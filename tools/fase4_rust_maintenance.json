@@ -1,0 +1,58 @@
+[
+  {
+    "path": "server/race_exact_rs/src/modifiers.rs",
+    "before_sha256": "e8e9328a66434ff757736cab893a40979471a3bc693d03da70d1ef24f63b53ad",
+    "after_sha256": "bad9eef5d14cb670511916631670ccda675f4771a6a0b73ba59eec4fd0792487",
+    "edits": [
+      [
+        "    pub fn stop(&mut self,owner:u64) {self.entries.retain(|m|m.owner!=owner || m.remaining.is_some());}\n",
+        "    pub fn stop(&mut self,owner:u64) {self.entries.retain(|m|m.owner!=owner || m.remaining.is_some());}\n    /// Sum only effects that this stop actually removes. Independently timed\n    /// effects keep their receiver lifetime and must not also be committed.\n    pub fn stop_and_sum(&mut self,owner:u64,accept:impl Fn(&Modifier)->bool)->f32 {\n        let value=self.entries.iter().filter(|m|m.owner==owner && m.remaining.is_none() && accept(m))\n            .map(|m|m.value).sum::<f32>();\n        self.stop(owner);\n        value\n    }\n"
+      ]
+    ]
+  },
+  {
+    "path": "server/race_exact_rs/src/simulator.rs",
+    "before_sha256": "e287230fde89512d3040d20c9f055b846dd8decb6c0fbe8fbda1b7290207b578",
+    "after_sha256": "2b98277b02c5920839d6d74cfaa3f5a9bfa94802ca05bba913977252b9ce4ec3",
+    "edits": [
+      [
+        "                !self.horses[hi].reserved.contains(&k.id)).map(|k|k.id).collect::<Vec<_>>();\n            if std::env::var(\"RX_RANDDBG\").is_ok() {",
+        "                !self.horses[hi].reserved.contains(&k.id)).map(|k|k.id).collect::<Vec<_>>();\n            unique_reservation_candidates(&mut cand);\n            if std::env::var(\"RX_RANDDBG\").is_ok() {"
+      ],
+      [
+        "        if fold {h.self_speed+=h.mods.entries.iter().filter(|m|m.owner==uid && (m.index==23 || (m.index==5 && std::env::var(\"RX_JP_FOLD5\").is_ok_and(|v|v==\"1\"))) && !m.once).map(|m|m.value).sum::<f32>();}\n        h.mods.stop(uid);",
+        "        if fold {\n            let removed=h.mods.stop_and_sum(uid,|m|(m.index==23 || (m.index==5 && std::env::var(\"RX_JP_FOLD5\").is_ok_and(|v|v==\"1\"))) && !m.once);\n            h.self_speed+=removed;\n        } else {\n            h.mods.stop(uid);\n        }"
+      ],
+      [
+        "// The native additional calculator's budget belongs to the ability instance,",
+        "// Keep the first occurrence and the existing candidate order. Removing a\n// sampled vector element alone does not prevent duplicate identifiers.\nfn unique_reservation_candidates(candidates:&mut Vec<i32>) {\n    let mut seen=BTreeSet::new();\n    candidates.retain(|id|seen.insert(*id));\n}\n\n// The native additional calculator's budget belongs to the ability instance,"
+      ],
+      [
+        "    #[test]\n    fn hp_duration_native_strict_boundaries_and_exhaustion() {",
+        "    #[test]\n    fn duplicate_reservation_candidates_preserve_first_occurrence() {\n        let mut candidates=vec![7,3,7,9,3];\n        unique_reservation_candidates(&mut candidates);\n        assert_eq!(candidates,vec![7,3,9]);\n    }\n    #[test]\n    fn unique_reservation_candidates_preserve_existing_order_and_empty() {\n        let mut candidates=vec![9,1,7];\n        unique_reservation_candidates(&mut candidates);\n        assert_eq!(candidates,vec![9,1,7]);\n        let mut empty=vec![];\n        unique_reservation_candidates(&mut empty);\n        assert!(empty.is_empty());\n    }\n    #[test]\n    fn hp_duration_native_strict_boundaries_and_exhaustion() {"
+      ]
+    ]
+  },
+  {
+    "path": "server/race_exact_rs/tests/receiver.rs",
+    "before_sha256": "fa5d1e806344cafe0ca7b5d8927a91fc8c1a4a3bb371e4b2355a5d5b0948df44",
+    "after_sha256": "d1c9e1ccd3db89814c092b90c58831c7637a5b0b13d32112fa7082bff2a50abb",
+    "edits": [
+      [
+        "    assert_eq!(m.apply(6,0.0),0.05);\n    m.update_timed(0.1);\n    assert_eq!(m.apply(6,0.0),0.0);\n}\n",
+        "    assert_eq!(m.apply(6,0.0),0.05);\n    m.update_timed(0.1);\n    assert_eq!(m.apply(6,0.0),0.0);\n}\n\n#[test]\nfn parent_stop_folds_only_removed_values_not_independent_timed_values() {\n    let mut m=Modifiers::default();\n    m.add(23,0.25,Add,7,false);\n    m.add_timed(23,0.125,Add,7,false,0.5);\n    m.add(23,9.0,Add,7,true);\n    m.add(23,1.0,Add,8,false);\n    m.add(6,2.0,Add,7,false);\n    let mut base=10.0;\n    base+=m.stop_and_sum(7,|x|x.index==23 && !x.once);\n    assert_eq!(base,10.25);\n    assert_eq!(m.apply(23,base),11.375);\n    assert_eq!(m.apply(6,0.0),0.0);\n    assert_eq!(m.consume(23,0.0),0.0);\n    m.update_timed(0.5);\n    assert_eq!(m.apply(23,base),11.25);\n}\n\n#[test]\nfn stopping_only_timed_values_does_not_commit_them() {\n    let mut m=Modifiers::default();\n    m.add_timed(23,0.5,Add,7,false,0.5);\n    assert_eq!(m.stop_and_sum(7,|x|x.index==23 && !x.once),0.0);\n    assert_eq!(m.apply(23,10.0),10.5);\n    m.update_timed(0.5);\n    assert_eq!(m.apply(23,10.0),10.0);\n}\n"
+      ]
+    ]
+  },
+  {
+    "path": "tools/audit_race_diagnostics.py",
+    "before_sha256": "cd9d1bc2f1bf80e49e61af2d936c780096bf065f0a8ef24ca80fa46857ccd7fa",
+    "after_sha256": "a766f69e7a432718feafe4446f1eb638a40affd8875f5d1d5bef492bfddf698f",
+    "edits": [
+      [
+        "    return {\"matches_audited_source\": observed == SOURCE_HASHES, \"observed_sha256\": observed}",
+        "    # The maintenance revision changes only generic modifier ownership and\n    # candidate deduplication; the initialization labels and traced call paths\n    # remain unchanged. Accept the exact audited follow-up source as well.\n    maintenance = dict(SOURCE_HASHES)\n    maintenance[\"simulator.rs\"] = \"a5cdbde030b34900fa605f5b58b5451b10802dca85048ad91476a4ebb4e53923\"\n    return {\"matches_audited_source\": observed in (SOURCE_HASHES, maintenance),\n            \"observed_sha256\": observed}"
+      ]
+    ]
+  }
+]

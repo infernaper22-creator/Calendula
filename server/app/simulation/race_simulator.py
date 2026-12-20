@@ -13,6 +13,9 @@ The retired Node/TypeScript engine is not used by either region.
 from __future__ import annotations
 
 import json
+import atexit
+import tempfile
+import shutil
 import logging
 import os
 import random
@@ -124,23 +127,13 @@ def _sim_stat(value) -> int:
         return 1
 
 
-_unique_skill_ids_cache = None
-
-
+@master_data.context_cache(maxsize=32)
 def _unique_skill_ids() -> set:
-    """skill_id (str) -> chara-unique tier (rarity 3/4/5). race_engine's
-    skill-activate hook used to hardcode SkillEvent.isUnique to 0 for every
-    single event regardless of the skill's real rarity -- this feeds the
-    real value through instead, via the "isUnique" flag on each skill spec
-    below."""
-    global _unique_skill_ids_cache
-    if _unique_skill_ids_cache is None:
-        from .. import master_data
-        _unique_skill_ids_cache = {
-            str(r["id"]) for r in master_data.query(
-                "SELECT id FROM skill_data WHERE rarity >= 3")
-        }
-    return _unique_skill_ids_cache
+    """Unique-skill metadata cached per region and immutable master revision."""
+    return {
+        str(r["id"]) for r in master_data.query(
+            "SELECT id FROM skill_data WHERE rarity IN (3, 4, 5)")
+    }
 
 
 def build_horse_spec(chara: dict, course: dict, gate_index: int = 0) -> dict:
@@ -225,45 +218,66 @@ def _rs_timeout(spec: dict) -> float:
     return max(_RS_TIMEOUT_SECONDS, _RS_TIMEOUT_PER_RUNNER_SQ * n * n)
 _rs_proc: subprocess.Popen | None = None
 _RS_LOCK = threading.Lock()
+_rs_context = None
+_rs_directory = None
+_rs_owner = os.getpid()
 
 
 def _rs_kill_worker() -> None:
-    global _rs_proc
-    proc, _rs_proc = _rs_proc, None
-    if proc is None:
+    global _rs_proc, _rs_context, _rs_directory
+    if _rs_owner != os.getpid():
         return
+    proc, _rs_proc = _rs_proc, None
+    directory, _rs_directory = _rs_directory, None
+    _rs_context = None
     try:
-        proc.kill()
-        proc.wait(timeout=2)
-    except Exception:
-        pass
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                log.warning("legacy race worker did not exit cleanly", exc_info=True)
+            finally:
+                for stream in (proc.stdin, proc.stdout):
+                    if stream is not None:
+                        stream.close()
+    finally:
+        if directory is not None:
+            shutil.rmtree(directory)
+
+
+atexit.register(_rs_kill_worker)
 
 
 def _rs_worker() -> subprocess.Popen:
-    """The live worker, started on first use and restarted if it ever dies."""
-    global _rs_proc
-    if _rs_proc is not None and _rs_proc.poll() is None:
+    """Reuse a worker only for the master context it loaded at startup."""
+    global _rs_proc, _rs_context, _rs_directory, _rs_owner
+    from .race_engine.skill_table import ensure_file, table_context
+    if _rs_owner != os.getpid():
+        # Inherited descriptors belong to the parent worker.
+        for stream in ((_rs_proc.stdin, _rs_proc.stdout) if _rs_proc is not None else ()):
+            if stream is not None:
+                stream.close()
+        _rs_proc, _rs_context, _rs_directory = None, None, None
+        _rs_owner = os.getpid()
+    context = table_context()
+    if _rs_proc is not None and _rs_proc.poll() is None and _rs_context == context:
         return _rs_proc
-    # Both engines must run the same skill definitions: the client's own
-    # master.mdb table (see race_engine/skill_table.py), handed to the worker
-    # as a file. The worker only falls back to its embedded JP table if it
-    # cannot read it.
-    from .race_engine.skill_table import ensure_file
-    env = dict(os.environ)
+    _rs_kill_worker()
+    _rs_directory = tempfile.mkdtemp(prefix="uma-legacy-skills-")
     try:
-        env["UMA_RACE_SKILL_TABLE"] = str(ensure_file())
-    except Exception:
-        log.warning("could not write the race skill table for race_engine_rs", exc_info=True)
-    _rs_proc = subprocess.Popen(
-        [str(RACE_ENGINE_RS_EXE)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,   # errors come back as a JSON "error" reply
-        text=True,
-        encoding="utf-8",
-        env=env,
-    )
-    return _rs_proc
+        env = dict(os.environ)
+        env["UMA_RACE_SKILL_TABLE"] = str(ensure_file(Path(_rs_directory) / "skills.json"))
+        _rs_proc = subprocess.Popen(
+            [str(RACE_ENGINE_RS_EXE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=env,
+        )
+        _rs_context = context
+        return _rs_proc
+    except BaseException:
+        _rs_kill_worker()
+        raise
 
 
 def _run_simulation_rust(spec: dict) -> dict:
@@ -449,9 +463,14 @@ def run_simulation(
     # Sampling n gates from fewer than n raised and softlocked race start.
     stalls = gate_count
     gate_count = max(gate_count or 0, len(horses))
-    gates = list(gate_assignment) if gate_assignment and len(gate_assignment) == len(horses) \
-        else random.sample(range(gate_count), len(horses))
     seed = seed if seed is not None else random.randint(0, 2**31 - 1)
+    if gate_assignment is not None:
+        gates = list(gate_assignment)
+        if (len(gates) != len(horses) or len(set(gates)) != len(gates)
+                or any(type(g) is not int or not 0 <= g < gate_count for g in gates)):
+            raise ValueError("invalid race gate assignment")
+    else:
+        gates = random.Random(seed).sample(range(gate_count), len(horses))
     current_region = region.CURRENT_REGION.get()
     # JP: race_exact_rs in JP mode is experimental (not replay-exact yet) but
     # runs the real server's rules; UMA_JP_LEGACY_RACE=1 restores the old engine,
@@ -674,6 +693,13 @@ def _simulate_job(job: dict) -> dict:
     return {"sim": sim, "scenario": scenario_b64, "frame_count": frame_count}
 
 
+def _simulate_job_in_context(job: dict, current_region: str, pack: str) -> dict:
+    """ContextVars do not propagate to spawned processes."""
+    from .. import custom_support
+    with region.use_region(current_region), custom_support.use_pack(pack):
+        return _simulate_job(job)
+
+
 # Races are only worth shipping to other processes when there is real work to
 # spread; below this many skills in the field, spawning costs more than it saves.
 _PARALLEL_SKILL_THRESHOLD = 400
@@ -708,8 +734,16 @@ def run_races(jobs: list, max_workers: int = 5) -> list:
     if len(jobs) > 1 and total_skills >= _PARALLEL_SKILL_THRESHOLD:
         try:
             from concurrent.futures import ProcessPoolExecutor
-            with ProcessPoolExecutor(max_workers=min(max_workers, len(jobs))) as pool:
-                return list(pool.map(_simulate_job, jobs))
+            from itertools import repeat
+            from multiprocessing import get_context
+            from .. import custom_support
+            # Forking the HTTP process can inherit SQLite handles and locked worker
+            # mutexes. Spawn also matches the production Windows process model.
+            with ProcessPoolExecutor(max_workers=min(max_workers, len(jobs)),
+                                     mp_context=get_context("spawn")) as pool:
+                return list(pool.map(_simulate_job_in_context, jobs,
+                                     repeat(region.CURRENT_REGION.get()),
+                                     repeat(custom_support.CURRENT_PACK.get())))
         except Exception:
             log.warning("parallel race execution failed; falling back to sequential",
                         exc_info=True)

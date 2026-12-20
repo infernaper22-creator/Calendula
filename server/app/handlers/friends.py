@@ -114,7 +114,8 @@ def _recommend_ids(viewer_id, full_state: dict, reroll: bool = False) -> list:
         random.shuffle(pool)
         stored = pool[:RECOMMEND_SIZE]
         full_state[RECOMMEND_KEY] = stored
-    return [vid for vid in stored if vid not in known]
+    from .. import player_profiles
+    return [vid for vid in stored if vid not in known and player_profiles.complete(vid)]
 
 
 # ------------------------------------------------------------ friend/index
@@ -139,8 +140,8 @@ def build_index(viewer_id, full_state: dict, injected: list) -> dict:
     # alone so an account that has not logged in since this feature shipped
     # still gets its lenders the moment it opens the friend screen.
     from . import house_lenders
-    house_lenders.ensure_accounts()
-    house_lenders.ensure_followed(me)
+    from .. import player_profiles
+    injected = []
 
     friends = social.friend_list(me)
     followers = social.followers(me)
@@ -155,26 +156,14 @@ def build_index(viewer_id, full_state: dict, injected: list) -> dict:
     # in the summary list. The client tolerates that; it is the same
     # relation-without-profile case recommend_list is built on.
     state_by_id = {str(e["friend_viewer_id"]): e["state"] for e in friends}
-    summaries = [directory.summary(vid, cards[vid], state_by_id[vid])
+    live = {str(s["viewer_id"]): s for s in player_profiles.summaries(me)}
+    summaries = [live.get(vid) or directory.summary(vid, cards[vid], state_by_id[vid])
                  for vid in (str(e["friend_viewer_id"]) for e in friends)
                  if vid in cards]
     summaries += [directory.summary(vid, cards[vid], social.STATE_NONE)
                   for vid in recommends if vid in cards]
-    # The house lenders now exist as REAL accounts at the SAME viewer_ids
-    # their legacy synthetic entries use (house_lenders.py), so an account
-    # seeded before that change carries both -- the real follow edge AND the
-    # old injected copy. Showing both would list every lender twice. The real
-    # edge wins; only injected entries with no real edge behind them (an
-    # admin's own hand-added `add-friend-card` lender, say) still appear.
-    already = {str(e["friend_viewer_id"]) for e in friends}
-    injected = [e for e in injected if str(e["viewer_id"]) not in already]
-    summaries += [dict(e) for e in injected]
-
     return {
-        "friend_list": friends + [
-            {"friend_viewer_id": e["viewer_id"], "state": social.STATE_FOLLOW,
-             "follow_time": e["last_login_time"], "follower_time": e["last_login_time"]}
-            for e in injected],
+        "friend_list": friends,
         # Empty strings, not ZERO_TIME -- that is what the real server sends
         # for a relation that does not exist at all.
         "recommend_list": [{"friend_viewer_id": social._wire_id(vid), "state": social.STATE_NONE,
@@ -205,7 +194,8 @@ def handle_follow(payload: dict) -> dict:
     # Only real accounts on this server can be followed. Refusing an unknown
     # id is what keeps the graph honest: an edge to a viewer_id with no state
     # would render as a blank friend forever.
-    if state_store.get_state(target) is None:
+    from .. import player_profiles
+    if not player_profiles.complete(target):
         return _refuse(ResultCode.SEARCH_USER_NOT_FOUND)
     # Re-following someone already followed is not a new slot.
     if target not in social.following(viewer_id):
@@ -213,6 +203,7 @@ def handle_follow(payload: dict) -> dict:
             return _refuse(ResultCode.FRIEND_FOLLOW_COUNT_OVER_ERROR)
         if social.follower_num(target) >= MAX_FOLLOWER:
             return _refuse(ResultCode.FRIEND_FOLLOW_USER_FOLLOW_COUNT_OVER_ERROR)
+    player_profiles.ensure(viewer_id)
     try:
         data = social.follow(viewer_id, target)
     except ValueError:

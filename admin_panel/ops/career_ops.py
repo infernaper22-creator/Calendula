@@ -104,8 +104,15 @@ def state(viewer, args):
 _COMMAND_ONLY = {"turn"}
 
 
+def _require_not_training(viewer):
+    from app import idle_jobs, state
+    if idle_jobs.active(state.load_lazy_key(viewer, idle_jobs.KEY)):
+        raise OpError("Independent training is queued or running. Wait for completion or abandon the career.")
+
+
 @op("career.patch", label="Career: edit {fields}")
 def patch(viewer, args):
+    _require_not_training(viewer)
     full_state = load(viewer)
     career = full_state.get(T.STATE_KEY)
     if not isinstance(career, dict) or not isinstance(career.get("data"), dict):
@@ -130,6 +137,7 @@ def patch(viewer, args):
 def data_patch(viewer, args):
     """Set one dotted path in the career's data (career.py `set`), or with
     full_state in the whole viewer state, then reconcile."""
+    _require_not_training(viewer)
     v = args.get("value")
     ns = SimpleNamespace(path=str(args.get("path") or ""), value=v if isinstance(v, str) else json.dumps(v),
                          create=bool(args.get("create")), full_state=bool(args.get("full_state")))
@@ -177,6 +185,7 @@ def cmd(viewer, args):
         return {"ok": True}
     if name not in _CMDS:
         raise OpError(f"Unknown career command {name}.")
+    _require_not_training(viewer)
     fn, defaults = _CMDS[name]
     opts = dict(defaults)
     for k, v in (args.get("opts") or {}).items():

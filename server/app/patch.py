@@ -128,6 +128,33 @@ def _placeholder_for(key: str, real_viewer_id) -> object:
     return secrets.token_hex(16)
 
 
+def _hide_champions_meeting(response: dict) -> None:
+    """Neutralize the existing wire fields, not the persisted player state.
+
+    Master schedule suppression controls event availability. Old login
+    fixtures can still carry an active champions_info and badge; send the
+    inactive shape already used by the Global/JP fresh-login fixtures.
+    Never touch Challenge Match or other systems (different features).
+    """
+    data = response.get("data")
+    if not isinstance(data, dict):
+        return
+    info = data.get("champions_info")
+    if isinstance(info, dict):
+        for key in ("champions_id", "entry_times", "free_entry_times", "round_id",
+                    "next_tier", "state", "league_type",
+                    "is_entry_ticket_receivable", "last_ticket_received_time"):
+            if key in info:
+                info[key] = 0
+        if "entry_trained_chara_id_array" in info:
+            info["entry_trained_chara_id_array"] = []
+    badge = data.get("menu_badge_info")
+    if isinstance(badge, dict) and "champions_mission_array" in badge:
+        badge["champions_mission_array"] = []
+    if "champions_mission_array" in data:
+        data["champions_mission_array"] = []
+
+
 def patch_response(response: dict, request_payload: dict, sid: str) -> dict:
     overrides = {k: request_payload[k] for k in ECHO_FIELDS if k in request_payload}
     overrides["sid"] = sid
@@ -158,6 +185,10 @@ def patch_response(response: dict, request_payload: dict, sid: str) -> dict:
         return node
 
     response = scrub_redacted(response)
+    # Apply only on the outgoing copy; no user progress or saved blob changes.
+    if config.get("event_overwrite_all", False) and (
+            isinstance(response.get("data"), dict)):
+        _hide_champions_meeting(response)
 
     # Session-identity fields are only echoed within data_headers, never
     # walked into the rest of the tree -- a blanket walk would clobber

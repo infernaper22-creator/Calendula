@@ -102,10 +102,12 @@ _STORY_PROGRESS_KEYS = (
 
 def _load_seed() -> dict:
     global _seed_cache
-    if _seed_cache is None:
-        with open(SEED_PATH, "r", encoding="utf-8") as f:
+    path = region.seeds_dir() / "load_index_fresh.json"
+    if _seed_cache is None or getattr(_load_seed, "path", None) != path:
+        with open(path, "r", encoding="utf-8") as f:
             doc = json.load(f)
         _seed_cache = doc["data"]
+        _load_seed.path = path
         inner = _seed_cache.get("data")
         if isinstance(inner, dict):
             for key in _STORY_PROGRESS_KEYS:
@@ -238,6 +240,9 @@ def apply_derived_user_info(full_state: dict, user_info: dict) -> dict:
     from . import team_stadium
     ts_state = full_state.get(team_stadium.TEAM_STADIUM_STATE_KEY) or {}
     user_info["best_team_evaluation_point"] = team_stadium.rank_display_point(ts_state)
+    from . import note_archive
+    user_info["rank_score"] = note_archive.current_archive_score(full_state)
+
     # Extension items bought via item/exchangeAddFrame (shop.py) -- the real
     # load/index reports each lifetime total here: Follow Slot Boosts in
     # bonus_follow_num, JP's 限定セールオープン上限アップ in
@@ -427,10 +432,10 @@ def handle_load_index(payload: dict) -> dict:
     # regardless of anything in pre_single_mode/index. Computed from the
     # same injected-friend list that endpoint already uses.
     if isinstance(data, dict) and "support_user_num" in data:
-        from . import single_mode_team
+        from .. import player_profiles
+        player_profiles.prepare(viewer_id)
         full_state = _reload_state(viewer_id, full_state)
-        data["support_user_num"] = len(
-            full_state.get(single_mode_team.FRIEND_SUPPORT_INJECT_KEY) or [])
+        data["support_user_num"] = len(player_profiles.loan_cards(viewer_id))
 
     # campaign_walking_load_info -- frozen at null in the seed (this feature
     # didn't exist yet); serve the real per-viewer gauge/counters so the
@@ -447,75 +452,10 @@ def handle_load_index(payload: dict) -> dict:
     # the derivation and the "already announced" set (new_flag).
     if isinstance(data, dict) and "chara_profile_array" in data:
         from . import bond
-        from .. import master_data
-
         full_state = _reload_state(viewer_id, full_state)
 
         profiles = bond.chara_profile_array(full_state)
         data["chara_profile_array"] = profiles
-        
-        profiles = data["chara_profile_array"]
-
-        log.warning(
-            "[TRAINER NOTES HTTP RESPONSE] "
-            "entries=%s unique=%s sample=%s",
-            len(profiles),
-            len({p.get("chara_id") for p in profiles}),
-            profiles[:10]
-        )
-
-        log.warning(
-            "[TRAINER NOTES HTTP NPC] %s",
-            [
-                p for p in profiles
-                if p.get("chara_id", 0) >= 2000
-            ]
-        )
-        
-        log.warning(
-            "[TRAINER NOTES STRUCTURE] %s",
-            profiles[:5]
-        )
-        
-        log.warning(
-            "[TRAINER NOTES NPC STRUCTURE] %s",
-            [
-                row for row in profiles
-                if isinstance(row, dict)
-                and int(row.get("chara_id", 0) or 0) >= 2000
-            ][:10]
-        )
-
-        # Diagnóstico del Trainer Notes
-        chara_ids = sorted({
-            int(row["chara_id"])
-            for row in profiles
-            if isinstance(row, dict) and row.get("chara_id")
-        })
-
-        try:
-            db_count = master_data.query_one(
-                "SELECT COUNT(*) AS total FROM chara_data"
-            )
-            db_total = db_count["total"] if db_count else -1
-        except Exception:
-            db_total = -1
-            log.exception("[TRAINER NOTES] Error consultando chara_data")
-
-        log.warning(
-            "[TRAINER NOTES DEBUG] "
-            "MASTER_MDB_PATH=%s | "
-            "chara_data=%s | "
-            "profile_rows=%s | "
-            "unique_characters=%s | "
-            "character_ids=%s",
-            master_data.MASTER_MDB_PATH,
-            db_total,
-            len(profiles),
-            len(chara_ids),
-            chara_ids
-        )
-
         state_store.save_state(viewer_id, full_state)
 
     # unread_announce_id_array -- frozen from the captured seed ([30116,
@@ -550,6 +490,8 @@ def handle_load_index(payload: dict) -> dict:
     try:
         from . import directory, house_lenders
         full_state = _reload_state(viewer_id, full_state)
+        if isinstance(user_info, dict):
+            apply_derived_user_info(full_state, user_info)
         if directory.publish(viewer_id, full_state):
             state_store.save_state(viewer_id, full_state)
         # The house support-card lenders exist as real accounts and are
@@ -558,8 +500,8 @@ def handle_load_index(payload: dict) -> dict:
         # that the friend list is a real social graph rather than a
         # per-account synthetic array. Both calls are idempotent and cheap
         # after the first login.
-        house_lenders.ensure_accounts()
-        house_lenders.ensure_followed(viewer_id)
+        from .. import player_profiles
+        player_profiles.prepare(viewer_id)
     except Exception:
         log.exception("load/index: failed to publish directory card for %s", viewer_id)
     return response
@@ -639,10 +581,6 @@ def _overlay_live_data(response: dict, viewer_id, full_state: dict | None = None
     for data_key, value in collection.get_or_seed_many(viewer_id, _seeds).items():
         data[data_key] = copy.deepcopy(value)
 
-    # No trophies are granted at login.
-    # Trophies are earned only by winning races.
-    data["login_trophy_info_array"] = []
-
     # TP/RP regenerate against the wall clock, so the pair seeded above is a
     # snapshot of whenever it was last written -- possibly days ago, and (on a
     # brand-new account) a real player's frozen mid-refill values straight out
@@ -653,6 +591,9 @@ def _overlay_live_data(response: dict, viewer_id, full_state: dict | None = None
     # This read is the one _shared below goes on to use, so ticking the pools
     # costs no extra parse of the account -- see that block's own note.
     _shared = state_store.get_state(viewer_id) or {}
+    from . import user_profile
+    data["login_trophy_info_array"] = user_profile.login_trophy_info_array(
+        _shared, viewer_id, _shared.get(trained_chara.ROSTER_KEY) or [])
     from . import training_challenge
     training_challenge.overlay_login(data, _shared)
     stamina.refresh(_shared)
@@ -734,6 +675,18 @@ def _overlay_live_data(response: dict, viewer_id, full_state: dict | None = None
     common_define = data.get("common_define")
     if isinstance(common_define, dict):
         common_define["daily_race_ticket_max_num"] = daily_races.ticket_cap()
+        from .. import config
+        common_define["trained_chara_default_save_num"] = (
+            config.get_int("veteran_capacity", 260)
+        )
+        if region.CURRENT_REGION.get() == "global":
+            common_define["single_mode_event_skip_update_date"] = "2026-12-01 08:00:00"
+        from .. import career_campaigns
+        borrow_cap = career_campaigns.value(5)
+        if borrow_cap:
+            for field in ("single_mode_trained_chara_rental_max_num", "new_single_mode_trained_chara_rental_max_num"):
+                if field in common_define:
+                    common_define[field] = borrow_cap
     info = data.get("daily_race_playing_info")
     if isinstance(info, dict) and isinstance(info.get("daily_race_record_array"), list):
         for rec in info["daily_race_record_array"]:

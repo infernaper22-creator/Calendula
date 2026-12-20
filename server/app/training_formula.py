@@ -301,10 +301,12 @@ def _has_rows(scenario_id: int, command_id: int) -> bool:
         "AND result_state=2 AND sub_id=1 LIMIT 1", (command_id, scenario_id)) is not None
 
 
-def card_effect(support_card_id, key: str, default=0):
+def card_effect(support_card_id, key: str, default=0, level=None):
     """Public accessor: a support card's max-level effect value (0/default if
     the card or key is unknown). Used by the career handler for distribution
     (specialty_priority) and initial bond (initial_friendship_gauge)."""
+    if level is not None and key in _MASTER_EFFECT_KEYS and _card_meta(support_card_id)[0] is not None:
+        return master_effect(support_card_id, _MASTER_EFFECT_KEYS[key], level)
     card = CARD_BY_ID.get(str(support_card_id))
     return _card_effect(card, key, default) if card else default
 
@@ -1136,8 +1138,8 @@ def training_energy(base_delta: int, command_id, in_facility_cards=(),
         return cost if mult is None else min(0, int(round(cost * max(0.0, mult))))
     if _facility_index_for(command_id) == 4:      # wisdom
         return base_delta + int(round(sum(
-            master_effect(c, EFFECT_WIT_RECOVERY)
-            + bond_gated_effect(c, EFFECT_WIT_RECOVERY, bond) for c, bond in entries
+            master_effect(c, EFFECT_WIT_RECOVERY, (levels or {}).get(c))
+            + bond_gated_effect(c, EFFECT_WIT_RECOVERY, bond, (levels or {}).get(c)) for c, bond in entries
             if bond >= 80 and (CARD_BY_ID.get(str(c)) or {}).get("type") == "wisdom")))
     return base_delta
 
@@ -1232,7 +1234,7 @@ def _pure_passion_friendship(support_card_id, pure_passion_cards=()) -> bool:
 
 def friendship_multiplier(in_facility_cards: list[tuple[int, int]], command_id: int,
                           scenario_friendship_bonus: int = 0,
-                          pure_passion_cards=()) -> float:
+                          pure_passion_cards=(), support_card_levels=None) -> float:
     """The SAME friendship (rainbow) multiplier calculate_training_gain applies
     internally, exposed standalone so a caller that only needs this number (the
     Extra Stat Gain badge preview, which must show song_bonus x this exact
@@ -1253,12 +1255,12 @@ def friendship_multiplier(in_facility_cards: list[tuple[int, int]], command_id: 
             continue
         if card.get("type") in ("friend", "group"):
             if _pure_passion_friendship(sid, pure_passion_cards):
-                final_friendship_bonus *= 1 + (_card_effect(card, "friendship_bonus") / 100)
+                final_friendship_bonus *= 1 + (card_effect(sid, "friendship_bonus", level=(support_card_levels or {}).get(sid)) / 100)
                 any_friendship = True
             continue
         card_type_num = CARD_TYPE_NAMES.index(card["type"]) if card.get("type") in CARD_TYPE_NAMES else -1
         if card_type_num == fac and bond >= 80:
-            final_friendship_bonus *= 1 + (_card_effect(card, "friendship_bonus") / 100)
+            final_friendship_bonus *= 1 + (card_effect(sid, "friendship_bonus", level=(support_card_levels or {}).get(sid)) / 100)
             any_friendship = True
     if any_friendship and scenario_friendship_bonus:
         final_friendship_bonus *= 1 + (int(scenario_friendship_bonus) / 100)
@@ -1403,8 +1405,8 @@ def calculate_training_gain(
                                         facility_level_sum))
                   if unique_lv else (lambda t: 0.0))
 
-        total_mood_effect += _card_effect(card, "mood_effect") + unique(EFFECT_MOOD)
-        total_training_effect += _card_effect(card, "training_bonus") + unique(EFFECT_TRAINING)
+        total_mood_effect += card_effect(sid, "mood_effect", level=unique_lv) + unique(EFFECT_MOOD)
+        total_training_effect += card_effect(sid, "training_bonus", level=unique_lv) + unique(EFFECT_TRAINING)
         if unique_lv:
             # Eight threshold/scaling-gated training-effectiveness effects,
             # decoded 2026-08-19 (102/103/104 against internal master.mdb
@@ -1445,7 +1447,7 @@ def calculate_training_gain(
                          else (card_type_num == fac and bond >= 80))
         if is_friendship:
             # a unique friendship bonus multiplies the base one (DYI 20062: 1.2 × 1.1 = 1.32)
-            friendship_pct = ((1 + _card_effect(card, "friendship_bonus") / 100)
+            friendship_pct = ((1 + card_effect(sid, "friendship_bonus", level=unique_lv) / 100)
                               * (1 + unique(EFFECT_FRIENDSHIP) / 100) - 1) * 100
             if unique_lv and friendship_stacks:
                 # 106 (gametora-confirmed, see EFFECT_FRIENDSHIP_STACKING):
@@ -1468,8 +1470,8 @@ def calculate_training_gain(
                 # bonuses ARE present there, so only wisdom needs the
                 # straight-from-master fallback (same table `unique()` above
                 # already reads, just the base tier instead of the unique one).
-                base_bonus = (master_effect(sid, EFFECT_STAT_BONUS_BASE + 4) if y == 4
-                             else _card_effect(card, NUM_TO_BONUS_KEY[y]))
+                base_bonus = (master_effect(sid, EFFECT_STAT_BONUS_BASE + 4, unique_lv) if y == 4
+                             else card_effect(sid, NUM_TO_BONUS_KEY[y], level=unique_lv))
                 stat_bonus[y] += base_bonus + unique(EFFECT_STAT_BONUS_BASE + y)
         if unique_lv:
             deck_stats, deck_sp = deck_type_stat_bonus(sid, bond, deck_card_ids, unique_lv)
@@ -1478,7 +1480,7 @@ def calculate_training_gain(
                     stat_bonus[y] += deck_stats[y]
             sp_bonus += deck_sp
         count += 1
-        sp_bonus += _card_effect(card, "skill_point_bonus") + unique(EFFECT_SKILL_POINT)
+        sp_bonus += card_effect(sid, "skill_point_bonus", level=unique_lv) + unique(EFFECT_SKILL_POINT)
 
     # 110 (EFFECT_TRAINING_IF_CARDS_IN_FACILITY) needs the FINAL card count
     # for this facility, which isn't known until the loop above finishes --

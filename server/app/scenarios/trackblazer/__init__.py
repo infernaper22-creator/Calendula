@@ -328,7 +328,7 @@ class Trackblazer(Scenario):
         rival_win = (int(result_rank) == 1
                      and impl.is_rival_race(full_state, program_id, turn))
         if rival_win:
-            reward = impl.rival_win_reward(full_state, chara_info, program_id)
+            reward = impl.rival_win_reward(full_state, chara_info, program_id, race_ctx.get("running_style"))
             for stat in reward["stats"]:
                 cap = "max_wiz" if stat == "wiz" else f"max_{stat}"
                 chara_info[stat] = min(int(chara_info.get(stat) or 0)

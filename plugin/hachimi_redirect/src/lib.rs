@@ -76,6 +76,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 mod custom_support;
+mod trainer_notes_trace;
+mod trainer_notes_log;
+mod trainer_notes_aggregate;
 
 const OFFICIAL_ORIGINS: [&str; 2] = ["https://api.games.umamusume.com", "https://api.games.umamusume.jp"];
 const JP_HOST: &str = "api.games.umamusume.jp";
@@ -171,6 +174,7 @@ fn notify(msg: &str) {
 #[no_mangle]
 pub extern "C" fn hachimi_init_v3(get_api: GetApiFn, version: i32) -> i32 {
     if version < 3 {
+        trainer_notes_trace::startup_rejected(version);
         return 0;
     }
     let api = unsafe {
@@ -203,7 +207,13 @@ pub extern "C" fn hachimi_init_v3(get_api: GetApiFn, version: i32) -> i32 {
         }
     };
     let _ = API.set(api);
-    load_config();
+    load_config(version);
+    // Explicit, startup-only observation mode: never initialize any of the
+    // redirect, certificate, censor, custom master, capture or gameplay hooks.
+    if trainer_notes_trace::official_mode() {
+        trainer_notes_trace::start_official();
+        return 1;
+    }
     if custom_support::enabled() {
         custom_support::install();
     }
@@ -221,6 +231,7 @@ pub extern "C" fn hachimi_init_v3(get_api: GetApiFn, version: i32) -> i32 {
     // to report it has initialized (that callback also retries the URL hook).
     try_install_post(false);
     let registered = api.on_game_init.map(|f| unsafe { f(Some(on_game_initialized), std::ptr::null_mut()) });
+    trainer_notes_trace::lifecycle(&format!("game-init callback registered={registered:?}"));
     if registered != Some(true) {
         try_install_post(true);
         install_managed_hooks();
@@ -240,6 +251,7 @@ pub extern "C" fn hachimi_init_v3(get_api: GetApiFn, version: i32) -> i32 {
 
 unsafe extern "C" fn on_game_initialized(_: *mut c_void) {
     let _ = std::panic::catch_unwind(|| try_install_post(true));
+    trainer_notes_trace::lifecycle("game-initialized callback received");
     install_managed_hooks();
 }
 
@@ -250,6 +262,7 @@ static MANAGED_HOOKS: AtomicBool = AtomicBool::new(false);
 /// ("Late loading detected" in hachimi.log) -- and so ALSO from the first API
 /// request, which is always after initialization. Whichever comes first wins.
 fn install_managed_hooks() {
+    trainer_notes_trace::install();
     if MANAGED_HOOKS.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -440,10 +453,16 @@ fn config_path() -> Option<PathBuf> {
     Some(PathBuf::from(dir).join(CONFIG_NAME))
 }
 
-fn load_config() {
+fn load_config(api_version: i32) {
     let mut enabled = false;
     let mut server = default_server().to_string();
-    if let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+    let trace_config_path = config_path();
+    let mut trace_config_status = "base directory unavailable".to_string();
+    let contents = trace_config_path.as_ref().and_then(|p| match std::fs::read_to_string(p) {
+        Ok(text) => { trace_config_status = "read OK".into(); Some(text) }
+        Err(e) => { trace_config_status = format!("read failed: {:?}", e.kind()); None }
+    });
+    if let Some(text) = contents {
         for line in text.lines() {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
                 Some(("enabled", v)) => enabled = matches!(v, "1" | "true" | "yes" | "on"),
@@ -451,6 +470,8 @@ fn load_config() {
                 Some(("censor", v)) => CENSOR.store(!matches!(v, "0" | "false" | "no" | "off"), Ordering::Release),
                 Some(("capture", v)) => CAPTURE.store(matches!(v, "1" | "true" | "yes" | "on"), Ordering::Release),
                 Some(("client_log", v)) => CLIENT_LOG.store(matches!(v, "1" | "true" | "yes" | "on"), Ordering::Release),
+                Some(("trainer_notes_trace", v)) => trainer_notes_trace::ENABLED.store(matches!(v, "1" | "true" | "yes" | "on"), Ordering::Release),
+                Some(("trainer_notes_trace_official", v)) => trainer_notes_trace::ALLOW_OFFICIAL.store(matches!(v, "1" | "true" | "yes" | "on"), Ordering::Release),
                 Some(("big_fields", v)) => BIG_FIELDS.store(!matches!(v, "0" | "false" | "no" | "off"), Ordering::Release),
                 Some(("custom_support", v)) => custom_support::ENABLED.store(matches!(v, "1" | "true" | "yes" | "on"), Ordering::Release),
                 Some(("server_events", v)) => custom_support::SERVER_EVENTS.store(matches!(v, "1" | "true" | "yes" | "on"), Ordering::Release),
@@ -459,15 +480,18 @@ fn load_config() {
             }
         }
     }
+    let requested_redirect = enabled;
     let (server, host, enabled) = match normalize(&server) {
         Ok((s, h)) => (s, h, enabled),
         Err(e) => {
+            trace_config_status.push_str("; server URL rejected; redirect off");
             log(2, &format!("{CONFIG_NAME}: server \"{server}\" rejected ({e}); redirect off"));
             let (s, h) = normalize(default_server()).unwrap();
             (s, h, false)
         }
     };
     set_config(enabled, server, host, false);
+    trainer_notes_trace::startup(trace_config_path.as_deref(), &trace_config_status, api_version, requested_redirect);
 }
 
 fn set_config(enabled: bool, server: String, host: String, save: bool) {
@@ -493,7 +517,7 @@ fn set_config(enabled: bool, server: String, host: String, save: bool) {
 fn save_config(cfg: &Config) {
     let Some(p) = config_path() else { return };
     let text = format!(
-        "# Server redirect (Hachimi plugin hachimi_redirect)\nenabled={}\nserver={}\ncensor={}\ncapture={}\nclient_log={}\nbig_fields={}\ncustom_support={}\nserver_events={}\ndaily_legend_races={}\n",
+        "# Server redirect (Hachimi plugin hachimi_redirect)\nenabled={}\nserver={}\ncensor={}\ncapture={}\nclient_log={}\nbig_fields={}\ncustom_support={}\nserver_events={}\ndaily_legend_races={}\ntrainer_notes_trace={}\ntrainer_notes_trace_official={}\n",
         cfg.enabled,
         cfg.server,
         CENSOR.load(Ordering::Acquire),
@@ -502,7 +526,9 @@ fn save_config(cfg: &Config) {
         BIG_FIELDS.load(Ordering::Acquire),
         custom_support::ENABLED.load(Ordering::Acquire),
         custom_support::SERVER_EVENTS.load(Ordering::Acquire),
-        custom_support::DAILY_RACES.load(Ordering::Acquire)
+        custom_support::DAILY_RACES.load(Ordering::Acquire),
+        trainer_notes_trace::ENABLED.load(Ordering::Acquire),
+        trainer_notes_trace::ALLOW_OFFICIAL.load(Ordering::Acquire)
     );
     if let Err(e) = std::fs::write(&p, text) {
         log(1, &format!("could not save {}: {e}", p.display()));
@@ -518,6 +544,8 @@ static POST_INSTALLED: OnceLock<bool> = OnceLock::new();
 unsafe extern "C" fn hk_post(this: *mut c_void, url: *mut c_void, data: *mut c_void, headers: *mut c_void, mi: *const c_void) {
     if !MANAGED_HOOKS.load(Ordering::Acquire) {
         install_managed_hooks();
+    } else if trainer_notes_trace::ENABLED.load(Ordering::Acquire) {
+        trainer_notes_trace::install();
     }
     let _ = std::panic::catch_unwind(|| {
         if capturing() {
@@ -2559,13 +2587,13 @@ fn set_code_dump_state(s: String) {
     *CODE_DUMP_STATE.lock().unwrap_or_else(|e| e.into_inner()) = s;
 }
 
-fn start_code_dump() {
+fn start_code_dump(metadata_only: bool) {
     if CODE_DUMP_RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
     set_code_dump_state("dumping...".into());
-    std::thread::spawn(|| {
-        let result = std::panic::catch_unwind(|| unsafe { dump_game_code() });
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(|| unsafe { dump_game_code(metadata_only) });
         let msg = match result {
             Ok(Ok(m)) => m,
             Ok(Err(e)) => format!("failed: {e}"),
@@ -2577,7 +2605,7 @@ fn start_code_dump() {
     });
 }
 
-unsafe fn dump_game_code() -> Result<String, String> {
+unsafe fn dump_game_code(metadata_only: bool) -> Result<String, String> {
     type DomainGet = unsafe extern "C" fn() -> *mut c_void;
     type ThreadAttach = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
     type ThreadDetach = unsafe extern "C" fn(*mut c_void);
@@ -2622,7 +2650,7 @@ unsafe fn dump_game_code() -> Result<String, String> {
     let field_flags = export!(FieldFlags, "il2cpp_field_get_flags");
 
     let dir = config_path()
-        .and_then(|p| p.parent().map(|d| d.join("codedump")))
+        .and_then(|p| p.parent().map(|d| d.join(if metadata_only { "trainer_notes_symbols" } else { "codedump" })))
         .ok_or("no hachimi dir")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let base = export_module_base("GameAssembly.dll");
@@ -2630,7 +2658,10 @@ unsafe fn dump_game_code() -> Result<String, String> {
         return Err("GameAssembly.dll not loaded".into());
     }
 
-    let thread = attach(domain_get());
+    let domain = domain_get();
+    if domain.is_null() { return Err("IL2CPP domain unavailable; enter the game first".into()); }
+    let thread = attach(domain);
+    if thread.is_null() { return Err("Could not attach IL2CPP diagnostic thread".into()); }
     let text = |p: *const c_char| if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
     let full_name = |k: *mut c_void| {
         let mut parts = vec![text(class_name(k))];
@@ -2650,7 +2681,11 @@ unsafe fn dump_game_code() -> Result<String, String> {
     let mut ftsv = String::from("image\tclass\tfield\toffset\tstatic\n");
     let (mut n_methods, mut n_classes) = (0usize, 0usize);
     let mut count = 0usize;
-    let list = assemblies(domain_get(), &mut count);
+    let list = assemblies(domain, &mut count);
+    if list.is_null() || count == 0 {
+        detach(thread);
+        return Err("No IL2CPP assemblies available; enter the game first".into());
+    }
     for a in 0..count {
         let image = assembly_image(*list.add(a));
         if image.is_null() {
@@ -2693,6 +2728,11 @@ unsafe fn dump_game_code() -> Result<String, String> {
     }
     std::fs::write(dir.join("methods.tsv"), mtsv).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("fields.tsv"), ftsv).map_err(|e| e.to_string())?;
+
+    // The metadata-only action never reads or writes the module image.
+    if metadata_only {
+        return Ok(format!("done: {n_classes} classes, {n_methods} methods (symbols only) -> {}", dir.display()));
+    }
 
     // PE: e_lfanew at 0x3C; OptionalHeader.SizeOfImage at NT + 0x50.
     let nt = base + *((base + 0x3C) as *const u32) as usize;
@@ -2882,8 +2922,11 @@ fn draw(ui: *mut c_void) {
         }
     }
 
+    if u.button("Dump Trainer Notes symbols (read-only)") {
+        start_code_dump(true);
+    }
     if u.button("Dump game code (debugging)") {
-        start_code_dump();
+        start_code_dump(false);
     }
     let dump_state = CODE_DUMP_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if !dump_state.is_empty() {

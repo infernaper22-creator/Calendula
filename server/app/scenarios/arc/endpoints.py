@@ -304,7 +304,7 @@ def handle_arc_race_continue(payload: dict) -> dict:
     else:
         if counts["available_free_continue_num"] <= 0:
             return _refused("arc_race_continue", "no free retry")
-        sp["continue_free_used"] = int(sp.get("continue_free_used") or 0) + 1
+        smt.career_campaigns.consume_free(full_state, sp)
     if sp.get("end_committed"):
         chara_info["fans"] = max(0, int(chara_info.get("fans") or 0) - int(sp.get("gained_fans") or 0))
         st["races"] = [r for r in st["races"] if int(r["turn"]) != int(sp.get("turn") or 0)]

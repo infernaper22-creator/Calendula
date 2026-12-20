@@ -71,6 +71,7 @@ edits are visible on the very next request.
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -80,6 +81,65 @@ from . import region
 
 
 _lock = Lock()
+_overlay = ContextVar("isolated_viewer_state", default=None)
+
+
+def _local(viewer_id):
+    job = _overlay.get()
+    if job is not None and job[:2] == (region.CURRENT_REGION.get(), str(viewer_id)):
+        return job[2]
+    return None
+
+
+@contextmanager
+def isolated(viewer_id, rows):
+    """Private serialized rows: normal handlers can run without disk writes."""
+    staged = dict(rows)
+    token = _overlay.set((region.CURRENT_REGION.get(), str(viewer_id), staged))
+    try:
+        yield staged
+    finally:
+        _overlay.reset(token)
+
+
+@contextmanager
+def live_state():
+    token = _overlay.set(None)
+    try:
+        yield
+    finally:
+        _overlay.reset(token)
+
+
+def snapshot_rows(viewer_id):
+    with _lock, _connect() as conn:
+        return dict(conn.execute("SELECT key,value FROM viewer_state_kv WHERE viewer_id=?",
+                                 (str(viewer_id),)))
+
+
+def commit_rows(viewer_id, baseline, staged, *, protect=()):
+    """Atomic optimistic merge; check disk under a write transaction, not cache.
+    Never overwrite a concurrently edited key or resurrect a deleted viewer."""
+    vid = str(viewer_id)
+    changed = {k for k in baseline.keys() | staged.keys() if baseline.get(k) != staged.get(k)}
+    with _lock, _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = dict(conn.execute("SELECT key,value FROM viewer_state_kv WHERE viewer_id=?", (vid,)))
+        conflicts = {k for k in changed | set(protect) if current.get(k) != baseline.get(k)}
+        if baseline and not conn.execute("SELECT 1 FROM viewer_state_present WHERE viewer_id=?", (vid,)).fetchone():
+            conflicts.add("__deleted_viewer__")
+        if conflicts:
+            return conflicts
+        for key in changed:
+            if key in staged:
+                conn.execute("INSERT OR REPLACE INTO viewer_state_kv VALUES (?,?,?)", (vid,key,staged[key]))
+            else:
+                conn.execute("DELETE FROM viewer_state_kv WHERE viewer_id=? AND key=?", (vid,key))
+        conn.execute("INSERT OR IGNORE INTO viewer_state_present VALUES (?)", (vid,))
+        conn.commit()
+        _text_cache.pop(_cache_key(viewer_id), None)
+    return set()
+
 
 # Keys a LazyState reads at first touch (the current stored value) rather than
 # from its get_state snapshot, and that a plain dict cannot delete by omission.
@@ -274,13 +334,14 @@ class LazyState(dict):
     and would re-seed it. save_state reads the loaded keys only, via
     dict.items, so saving never forces a load either."""
 
-    __slots__ = ("_vid", "_region", "_pending", "_snap", "_dropped")
+    __slots__ = ("_vid", "_region", "_pending", "_snap", "_dropped", "_origin")
 
     def __init__(self, viewer_id, snapshot: dict[str, str]) -> None:
         dict.__init__(self)
         self._vid = viewer_id
         self._region = region.CURRENT_REGION.get()
         self._pending = set(snapshot)
+        self._origin = dict(snapshot)
         self._snap = {k: t for k, t in snapshot.items() if k not in _LAZY_KEYS}
         # Keys the caller deleted: absent normally means "not loaded", so
         # save_state needs to be told these are real deletes.
@@ -299,7 +360,10 @@ class LazyState(dict):
             finally:
                 region.CURRENT_REGION.reset(token)
             if value is not None:
+                self._origin[key] = json.dumps(value)
                 dict.__setitem__(self, key, value)
+            else:
+                self._origin.pop(key, None)
 
     def _load_all(self) -> None:
         for key in list(self._pending):
@@ -400,6 +464,9 @@ def get_state(viewer_id: str) -> dict | None:
     on first touch (see LazyState). None (not {}) when the viewer has no
     persisted state at all, which is the distinction callers' `or {}` idiom
     relies on."""
+    local = _local(viewer_id)
+    if local is not None:
+        return LazyState(viewer_id, dict(local))
     vid = str(viewer_id)
     with _lock, _connect() as conn:
         _sync_external_writes(conn)
@@ -420,6 +487,10 @@ def load_lazy_key(viewer_id: str, key: str):
     """Materialize one key on demand -- the current stored value, not a
     get_state snapshot. Returns None when the viewer has no stored value
     for it."""
+    local = _local(viewer_id)
+    if local is not None:
+        text = local.get(key)
+        return None if text is None else json.loads(text)
     vid = str(viewer_id)
     with _lock, _connect() as conn:
         _sync_external_writes(conn)
@@ -467,7 +538,14 @@ def all_states_for_key(key: str, viewer_ids=None) -> dict:
                     " AND viewer_id IN (%s)" % ",".join("?" * len(chunk)),
                     (key, *chunk),
                 ).fetchall()
-    return {vid: json.loads(v) for vid, v in rows}
+    result = {vid: json.loads(v) for vid, v in rows}
+    job = _overlay.get()
+    if job and job[0] == region.CURRENT_REGION.get() and (viewer_ids is None or job[1] in ids):
+        if key in job[2]:
+            result[job[1]] = json.loads(job[2][key])
+        else:
+            result.pop(job[1], None)
+    return result
 
 
 def extract_json_path(viewer_id: str, key: str, path: str):
@@ -485,6 +563,16 @@ def extract_json_path(viewer_id: str, key: str, path: str):
     behaviour must fall back to their own accessor, since this deliberately
     never writes.
     """
+    local = _local(viewer_id)
+    if local is not None:
+        with sqlite3.connect(":memory:") as conn:
+            row = conn.execute("SELECT json_extract(?,?)", (local.get(key), path)).fetchone()
+        if row is None or row[0] is None:
+            return None
+        try:
+            return json.loads(row[0])
+        except (ValueError, TypeError):
+            return row[0]
     with _lock, _connect() as conn:
         row = conn.execute(
             "SELECT json_extract(value, ?) FROM viewer_state_kv"
@@ -512,10 +600,35 @@ def save_state(viewer_id: str, state: dict) -> None:
     # dict.items, not state.items: a LazyState must not load its unread lazy
     # keys just to find out they did not change.
     texts = {k: json.dumps(v) for k, v in dict.items(state)}
+    if _overlay.get() is not None:
+        local = _local(viewer_id)
+        if local is None:
+            raise RuntimeError("Cross-profile write in isolated training")
+        for key in _deleted_keys(state, local, texts):
+            local.pop(key, None)
+        local.update(texts)
+        if isinstance(state, LazyState):
+            state._dropped.clear()
+        return
     with _lock:
         with _connect() as conn:
+            # Serialize the live write against the isolated job's CAS commit,
+            # including admin-panel workers in other processes.
+            conn.execute("BEGIN IMMEDIATE")
             _sync_external_writes(conn)
             previous = _cached_rows(conn, viewer_id)
+            if isinstance(state, LazyState):
+                marker = "idle_single_mode_run"
+                before = state._origin.get(marker)
+                after = previous.get(marker)
+                if before != after and any(t and isinstance(json.loads(t), dict) and json.loads(t).get("job_id") for t in (before, after)):
+                    # The job published/cancelled since this object was read.
+                    # Never serialize back an unchanged stale reward/career row.
+                    origin = state._origin
+                    texts = {k:t for k,t in texts.items() if origin.get(k) != t}
+                    touched = set(texts) | state._dropped
+                    if any(previous.get(k) != origin.get(k) for k in touched):
+                        raise RuntimeError("Independent training changed this save; reload and retry")
             changed = [(vid, k, t) for k, t in texts.items() if previous.get(k) != t]
             gone = _deleted_keys(state, previous, texts)
             if changed:
@@ -538,6 +651,10 @@ def save_state(viewer_id: str, state: dict) -> None:
         for k in gone:
             previous.pop(k, None)
     if isinstance(state, LazyState):
+        for k,t in texts.items():
+            state._origin[k] = t
+        for k in gone:
+            state._origin.pop(k, None)
         state._dropped.clear()
 
 
@@ -553,6 +670,8 @@ def _deleted_keys(state: dict, stored, texts) -> set:
 
 
 def delete_state(viewer_id: str) -> None:
+    if _overlay.get() is not None:
+        raise RuntimeError("Account deletion in isolated training")
     vid = str(viewer_id)
     with _lock:
         with _connect() as conn:

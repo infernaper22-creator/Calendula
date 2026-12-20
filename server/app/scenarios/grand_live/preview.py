@@ -99,7 +99,8 @@ def command_info(full_state: dict, chara_info: dict, home_commands):
             in_facility = [(pos_to_sid.get(p), smt._bond_of(chara_info, p)) for p in partners]
             fte = training_formula.friendship_multiplier(
                 in_facility, served, grand_live.friendship_bonus_pct(full_state),
-                pure_passion_cards=smt._pure_passion_cards(chara_info))
+                pure_passion_cards=smt._pure_passion_cards(chara_info),
+                support_card_levels=smt._deck_support_card_levels(chara_info))
             for p in (entry or {}).get("params_inc_dec_info_array") or []:
                 # p.get("value") guards against a stat that's fully capped --
                 # home_info now carries those at value 0 (rather than omitted)

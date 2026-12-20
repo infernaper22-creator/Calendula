@@ -226,6 +226,8 @@ def handle_race_end(payload: dict) -> dict:
     data["add_trophy_info"], data["trophy_reward_info"] = smt._race_trophy_award(
         full_state, viewer_id, sp, chara_info, rank)
     data["race_add_reward_info"] = []
+    smt._record_idle_race_reward(full_state, cd.get("race_history"), turn, program,
+                                 reward, data.get("lose_tips_id"))
     data["race_history"] = smt._wire_race_history(cd.get("race_history") or [])
     data["reward_summary_info"] = _summary(smt._credit_race_reward(full_state, sp))
     data["win_saddle_id_array"] = _win_saddles(cd.get("race_history") or [])
@@ -299,7 +301,7 @@ def handle_race_continue(payload: dict) -> dict:
     else:
         if counts["available_free_continue_num"] <= 0:
             return _refused("venus_race_continue", "no free retry")
-        sp["continue_free_used"] = int(sp.get("continue_free_used") or 0) + 1
+        smt.career_campaigns.consume_free(full_state, sp)
     cd = career["data"]
     if sp.get("end_committed"):
         turn = int(sp.get("turn") or 0)

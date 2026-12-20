@@ -101,17 +101,22 @@ def main() -> int:
                 print(f"[PRIVATE MASTER] ERROR: Hachimi event probe failed for {family} #{event.get('event_id')}")
                 return 2
         for override in manifest.get("event_window_overrides") or []:
-            if override.get("kind") == "story":
-                table, key = "story_event_data", "story_event_id"
-            elif override.get("kind") == "transfer":
-                table, key = "transfer_event_data", "transfer_event_id"
+            kind = override.get("kind")
+            if kind == "story":
+                table, key, start_col, end_col = "story_event_data", "story_event_id", "start_date", "end_date"
+            elif kind == "transfer":
+                table, key, start_col, end_col = "transfer_event_data", "transfer_event_id", "start_date", "end_date"
+            elif kind == "limited":
+                table, key, start_col, end_col = "limited_exchange", "id", "start_date", "end_date"
+            elif kind in ("outing", "campaign"):
+                table, key, start_col, end_col = "campaign_data", "campaign_id", "start_time", "end_time"
             else:
-                print(f"[PRIVATE MASTER] ERROR: unsupported event window kind {override.get('kind')!r}")
+                print(f"[PRIVATE MASTER] ERROR: unsupported event window kind {kind!r}")
                 return 2
-            row = db.execute(f'SELECT start_date,end_date FROM "{table}" WHERE "{key}"=?',
+            row = db.execute(f'SELECT "{start_col}","{end_col}" FROM "{table}" WHERE "{key}"=?',
                              (override.get("id"),)).fetchone()
             if not row or int(row[0]) >= int(row[1]):
-                print(f"[PRIVATE MASTER] ERROR: event window validation failed for {override.get('kind')} #{override.get('id')}")
+                print(f"[PRIVATE MASTER] ERROR: event window validation failed for {kind} #{override.get('id')}")
                 return 2
         print(f"[PRIVATE MASTER] SQLite quick_check: {integrity}")
         print(f"[PRIVATE MASTER] Verified injected daily Legend Races: {actual}/{expected}; trophy mappings: {trophies}/{expected}")

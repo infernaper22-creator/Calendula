@@ -31,13 +31,11 @@ Capture ground truth (request in file N-1, response in file N):
 
 user/get_profile_card_info / user/set_profile_card_info -> the trainer's
 customizable profile card (background, featured character/dress/support
-card/honor, comment, layout toggles). NEVER CAPTURED against the real
-server (no ENDPOINT_KEYS.md ground truth exists for either) -- the request/
-response shapes below come straight from the client's own compiled classes
-(dump.cs: UserGetProfileCardInfoResponse.CommonResponse,
-UserSetProfileCardInfoRequest, UserProfileCardInfo), not a fixture. Treat
-the exact field set as more trustworthy than a guess (it's the real wire
-contract) but the DEFAULTS/validation below as ours.
+card/honor, comment, layout toggles). The GET character-illustration wire
+shape and resource defaults are verified by the official Global
+get_profile_card_info capture (2026-12-19); optional image fields are absent
+and the top-level unavailable image references are null. SET is still based
+on the compiled client classes, not an official SET capture.
   get: empty request; response {profile_card_info: UserProfileCardInfo,
        image_file_status, image_file_url, image_unique_id}.
   set: request {profile_card_info: UserProfileCardInfo, image_file,
@@ -63,9 +61,8 @@ LIVE from the veteran roster's race_result_list (result_rank 1 ->
 single_mode_program.race_instance_id -> race_trophy) + anything other
 systems add via grant_trophy(). Roster-derived wins are recomputed per call,
 never persisted, so they can't double-count.
-On top of that every trophy is granted to every owned chara (login and room
-alike, see login_trophy_info_array): the client gates the career race skip
-button on holding the race's trophy.
+Login and trophy room share the earned character-specific trophy set.
+The client gates career race skip on holding the race trophy.
 
 Honors [mdb]: master.mdb honor_data (533 rows; names = text_data category 65,
 descriptions = 66). Earned set lives in "honor_state", seeded from the load
@@ -184,9 +181,8 @@ _TROPHY_CARATS_BY_GRADE = {100: 100, 200: 50, 300: 30}
 _TROPHY_CARATS_BY_ID = {9022: 150, 9032: 150, 9042: 150}
 _TROPHY_PRESENT_MESSAGE_ID = 43
 # trophy_state["awarded"]: {str(trophy_id): [chara_id, ...]} -- the first wins
-# already rewarded. Only used to decide the popup and the carats: the trophy
-# room itself still comes from the veteran roster, so a career win is never
-# counted twice there, and a released veteran does not re-earn a trophy.
+# already rewarded. Also a durable minimum of one win per character,
+# including when the winning career has not finished or its veteran is gone.
 _AWARDED_KEY = "awarded"
 
 
@@ -276,10 +272,17 @@ def owned_chara_ids(chara_list) -> list:
     return sorted({int(c["chara_id"]) for c in chara_list or [] if c.get("chara_id")})
 
 
-def login_trophy_info_array(chara_list) -> list:
-    """No trophies are granted automatically at login.
-    Trophies are earned only by winning their corresponding races."""
-    return []
+def login_trophy_info_array(full_state: dict, viewer_id, roster: list) -> list:
+    """Publish earned trophies, never grant new ones on login."""
+    st = _trophy_state(full_state, viewer_id)
+    merged = _merged_trophies(full_state, viewer_id, st, roster)
+    valid = {str(r["trophy_id"]) for r in master_data.query(
+        "SELECT DISTINCT trophy_id FROM race_trophy")}
+    return [{"trophy_id": int(tid),
+             "chara_id_array": sorted(int(cid) for cid, count in entry["charas"].items()
+                                      if int(cid) > 0 and count > 0)}
+            for tid, entry in sorted(merged.items(), key=lambda kv: int(kv[0]))
+            if tid in valid]
 
 
 def _merged_trophies(full_state: dict, viewer_id, st: dict, roster: list) -> dict:
@@ -297,6 +300,14 @@ def _merged_trophies(full_state: dict, viewer_id, st: dict, roster: list) -> dic
                 entry["charas"].get(cid) or 0
             ) + n
 
+    # First-win records are evidence of ownership, not extra wins. Apply
+    # after roster counts to avoid counting the same victory twice.
+    for tid, holders in (st.get(_AWARDED_KEY) or {}).items():
+        entry = merged.setdefault(tid, {"create_time": _now(), "charas": {}})
+        for cid in holders:
+            if int(cid) > 0:
+                key = str(cid)
+                entry["charas"][key] = max(1, entry["charas"].get(key, 0))
     return merged
 
 
@@ -627,6 +638,8 @@ def handle_change_support_card(payload: dict) -> dict:
         return _refuse()
     user_info = _load_data(full_state, viewer_id).setdefault("user_info", {})
     user_info["support_card_id"] = support_card_id
+    from .. import player_profiles
+    player_profiles.clear_preferences(viewer_id)
     return _save_and_republish(viewer_id, full_state, user_info)
 
 
@@ -799,6 +812,8 @@ def handle_friend_index(payload: dict) -> dict:
     last_friend_checked_time stays exactly as it was: real per-viewer state,
     refreshed on each call."""
     viewer_id = payload["viewer_id"]
+    from .. import player_profiles
+    player_profiles.prepare(viewer_id)
     full_state = state_store.get_state(viewer_id) or {}
     st = full_state.get(FRIEND_STATE_KEY)
     if not isinstance(st, dict):
@@ -861,7 +876,10 @@ def _real_friend_search(viewer_id, target_id) -> dict:
     from .. import social
 
     target = str(target_id)
-    card = directory.cards_for([target]).get(target)
+    from .. import player_profiles
+    if target == str(viewer_id) or not player_profiles.complete(target):
+        return _refuse()
+    card = directory.build_card(target)
     if card is None:
         return _refuse()
     rel = social.friend_data(viewer_id, target)
@@ -901,7 +919,11 @@ def _real_friend_search(viewer_id, target_id) -> dict:
         **stats,
     }
     if "user_support_card" in card:
-        data["support_card_data"] = copy.deepcopy(card["user_support_card"])
+        preferred = next((s for s in player_profiles.loan_cards(viewer_id) if str(s["viewer_id"]) == target), None)
+        if preferred:
+            data["user_info_summary"]["support_card_id"] = preferred["support_card_id"]
+            data["user_info_summary"]["user_support_card"] = preferred["user_support_card"]
+        data["support_card_data"] = copy.deepcopy(preferred["user_support_card"] if preferred else card["user_support_card"])
     return _ok(data)
 
 
@@ -936,54 +958,11 @@ def handle_friend_search(payload: dict) -> dict:
     full_state = state_store.get_state(viewer_id) or {}
 
     from . import single_mode_team, trained_chara  # lazy: avoids a heavy top-level import
-    injected = full_state.get(single_mode_team.FRIEND_SUPPORT_INJECT_KEY) or []
-    match = next((e for e in injected if e["viewer_id"] == target_id), None)
-    if match is None:
-        # Not a synthetic lender -- try a REAL account on this server. This is
-        # the serverwide half of the same change friend/index got: the popup
-        # used to refuse for anything the player hadn't injected, because
-        # there was nothing else to look up. Now there is.
-        return _real_friend_search(viewer_id, target_id)
-
-    usc = match["user_support_card"]
-    # practice_partner_info needs a FULL TrainedChara (speed/stamina/skill_
-    # array/succession refs/support_card_list/... -- far more than user_
-    # info_summary's trimmed user_trained_chara carries). Reusing the real,
-    # already-verified-rendering starter template (trained_chara.py's
-    # _load_starter_trained_chara, the SAME data the Veteran Roster fix
-    # confirmed actually displays correctly) rather than hand-building a
-    # new structure from scratch -- it's unrelated to which card is being
-    # lent (the real captures show these as two independent things: the
-    # lender's OWN practice partner vs. the specific support card offered),
-    # so any complete, real trained_chara works here.
-    partner = trained_chara._load_starter_trained_chara(target_id)[0]
-
-    return _ok({
-        "friend_info": {"friend_viewer_id": target_id, "state": 1,  # confirmed correct, see inject_friend_support_card
-                        "follow_time": match["last_login_time"],
-                        "follower_time": match["last_login_time"]},
-        "user_info_summary": copy.deepcopy(match),
-        "practice_partner_info": copy.deepcopy(partner),
-        "directory_card_array": [{
-            "card_id": partner["card_id"], "directory_ranking": 1,
-            "trained_chara": copy.deepcopy(partner),
-        }],
-        "support_card_data": {
-            "viewer_id": target_id, "support_card_id": usc["support_card_id"],
-            "exp": usc["exp"], "limit_break_count": usc["limit_break_count"],
-            "favorite_flag": 0, "stock": 0,
-            "possess_time": match["last_login_time"], "create_time": match["last_login_time"],
-        },
-        "follower_num": 1, "own_follow_num": 1, "enable_circle_scout": 0,
-        **copy.deepcopy(_FRIEND_SEARCH_NEUTRAL_STATS),
-    })
+    from .. import player_profiles
+    player_profiles.migrate(viewer_id)
+    return _real_friend_search(viewer_id, target_id)
 
 
-# --------------------------------------------------------- photo/library
-# Capture ground truth (2026-08-16, real server, op 0053): empty request;
-# response {unique_id: "", unique_id_circle: ""} -- both empty strings even
-# for a real, long-played account. Nothing to derive dynamically here; this
-# is the response for every viewer.
 @registry.endpoint("photo/library")
 def handle_photo_library(payload: dict) -> dict:
     return _ok({"unique_id": "", "unique_id_circle": ""})
@@ -1006,33 +985,95 @@ _MAX_COMMENT_LEN = 200          # server-defined bound (change_name has one too)
 _FALLBACK_CHARA_ID = 1001       # matches jukebox_requests.py's own fallback chara
 
 
-def _default_profile_card_info(full_state: dict, viewer_id) -> dict:
-    """Before the player has ever customized a card: whichever character is
-    already the home-screen favorite, else the first owned trained_chara,
-    else the same fallback chara jukebox_requests.py uses. Everything else
-    starts at its zeroed/off default."""
-    home = (full_state.get(HOME_STATE_KEY) or {}).get("home_position_info") or {}
-    chara_id = home.get("position1_chara_id")
+def _profile_dress_valid(dress_id, chara_id) -> bool:
+    if not isinstance(dress_id, int) or dress_id <= 0:
+        return False
+    row = master_data.query_one(
+        "SELECT chara_id,general_purpose,use_home FROM dress_data WHERE id=?", (dress_id,))
+    return bool(row and row["use_home"] and
+                (row["chara_id"] == chara_id or row["general_purpose"]))
+
+
+def _default_profile_card_info(full_state: dict, viewer_id, chara_id=None) -> dict:
+    """Choose real resources for the initial card, not zero placeholders."""
+    data = _load_data(full_state, viewer_id)
+    user = data.get("user_info") or {}
+    home = (full_state.get(HOME_STATE_KEY) or {}).get("home_position_info") or data.get("home_position_info") or {}
+    owned = full_state.get(collection.CHARA_LIST_KEY)
+    if owned is None:
+        owned = data.get("chara_list") or []
+    owned_ids = {c.get("chara_id") for c in owned if isinstance(c, dict)}
     if not chara_id:
-        roster = trained_chara._get_or_seed_roster(viewer_id)
-        card_id = (roster[0].get("card_id") if roster else None) or 0
-        chara_id = (card_id // 100) if card_id else _FALLBACK_CHARA_ID
-    info = {"chara_id": chara_id, "support_card_id": 0, "comment": "",
-            "image_file_hash": ""}
-    info.update({k: 0 for k in _PROFILE_CARD_INT_FIELDS})
-    info.update({k: False for k in _PROFILE_CARD_BOOL_FIELDS})
-    info["show_trainer_id"] = True
-    return info
+        candidates = [user.get("leader_chara_id"), home.get("position1_chara_id"),
+                      *sorted(x for x in owned_ids if isinstance(x,int) and x>0)]
+        chara_id = next((cid for cid in candidates if cid in owned_ids and cid
+                         and master_data.query_one("SELECT id FROM chara_data WHERE id=?", (cid,))),
+                        _FALLBACK_CHARA_ID)
+    # Official Global character illustration: common outfit 2, master
+    # name_card_bg row 2006. Prefer that pair, checking the regional master.
+    dress_id = 2 if _profile_dress_valid(2, chara_id) else next(
+        (d for d in (user.get("leader_chara_dress_id"),
+                     home.get("position1_cloth_id")) if _profile_dress_valid(d, chara_id)), None)
+    if not dress_id:
+        row = master_data.query_one(
+            "SELECT id FROM dress_data WHERE general_purpose=1 AND use_home=1 "
+            "AND chara_id=0 ORDER BY id LIMIT 1")
+        dress_id = int(row["id"]) if row else 0
+    from .. import patch
+    bg = master_data.query_one(
+        "SELECT id FROM name_card_bg WHERE other_group=0 AND start_date<=? "
+        "ORDER BY CASE WHEN id=2006 THEN 0 ELSE 1 END,id LIMIT 1", (patch._servertime(),))
+    # Do NOT reinterpret these captured int offsets as floats/percentages.
+    return {"illustration_type": 1, "chara_id": chara_id,
+            "dress_id": dress_id, "bg_id": int(bg["id"]) if bg else 0,
+            "card_bg_id": 0, "theme_id": 0, "comment": "",
+            "image_offset_x": 1073741824, "image_offset_y": 1073741824,
+            "is_trainer_info_aligned_right": True, "show_back_side": False,
+            "show_trainer_id": True}
 
 
 def _profile_card_state(full_state: dict, viewer_id) -> dict:
     st = full_state.get(PROFILE_CARD_STATE_KEY)
-    if isinstance(st, dict):
+    if not isinstance(st, dict):
+        st = {"info": _default_profile_card_info(full_state, viewer_id),
+              "trained_chara_id": 0, "honor_id": 0}
+        full_state[PROFILE_CARD_STATE_KEY] = st
         return st
-    st = {"info": _default_profile_card_info(full_state, viewer_id),
-          "trained_chara_id": 0, "honor_id": 0}
-    full_state[PROFILE_CARD_STATE_KEY] = st
+    info = st.get("info")
+    if not isinstance(info, dict):
+        st["info"] = _default_profile_card_info(full_state, viewer_id)
+        return st
+    cid = info.get("chara_id")
+    valid_chara = isinstance(cid, int) and cid>0 and master_data.query_one(
+        "SELECT id FROM chara_data WHERE id=?", (cid,))
+    defaults = _default_profile_card_info(full_state, viewer_id, cid if valid_chara else None)
+    # The old seed had *all* resource/transform fields zero. Do not repair
+    # individual zeros on a customized card: they may represent legitimate
+    # support illustrations or client-defined options.
+    legacy = not info.get("support_card_id") and not any(
+        info.get(k) for k in _PROFILE_CARD_INT_FIELDS)
+    if legacy:
+        # Fix the whole legacy zero template, retaining personal text and
+        # any existing explicit identity/back-side preference.
+        for key in ("illustration_type", "dress_id", "bg_id", "image_offset_x",
+                    "image_offset_y", "is_trainer_info_aligned_right"):
+            info[key] = defaults[key]
+    for key, value in defaults.items():
+        info.setdefault(key, value)
+    if not valid_chara:
+        info["chara_id"] = defaults["chara_id"]
     return st
+
+
+def _profile_card_wire(info: dict) -> dict:
+    """Match the captured GET's omission of unused optional fields.
+    Preserve nonzero values on custom cards; there is no image upload store.
+    """
+    wire = copy.deepcopy(info)
+    for key in ("support_card_id", "image_rotate", "image_scale", "image_file_hash"):
+        if not wire.get(key):
+            wire.pop(key, None)
+    return wire
 
 
 @registry.endpoint("user/get_profile_card_info")
@@ -1040,10 +1081,12 @@ def handle_get_profile_card_info(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     full_state = state_store.get_state(viewer_id) or {}
     st = _profile_card_state(full_state, viewer_id)
-    state_store.save_state(viewer_id, full_state)   # persist the seed on first read
+    state_store.save_state(viewer_id, full_state)   # persist repaired legacy seed
+    log.info("trainer card GET: type=%s chara=%s dress=%s bg=%s card_bg=%s theme=%s",
+             *(st["info"].get(k) for k in ("illustration_type","chara_id","dress_id","bg_id","card_bg_id","theme_id")))
     return _ok({
-        "profile_card_info": copy.deepcopy(st["info"]),
-        "image_file_status": 0, "image_file_url": "", "image_unique_id": "",
+        "profile_card_info": _profile_card_wire(st["info"]),
+        "image_file_status": 0, "image_file_url": None, "image_unique_id": None,
     })
 
 

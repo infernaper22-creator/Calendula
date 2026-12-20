@@ -37,3 +37,31 @@ fn separately_added_modifiers_expire_from_copied_time_not_new_full_duration() {
     m.update_timed(0.1);
     assert_eq!(m.apply(6,0.0),0.0);
 }
+
+#[test]
+fn parent_stop_folds_only_removed_values_not_independent_timed_values() {
+    let mut m=Modifiers::default();
+    m.add(23,0.25,Add,7,false);
+    m.add_timed(23,0.125,Add,7,false,0.5);
+    m.add(23,9.0,Add,7,true);
+    m.add(23,1.0,Add,8,false);
+    m.add(6,2.0,Add,7,false);
+    let mut base=10.0;
+    base+=m.stop_and_sum(7,|x|x.index==23 && !x.once);
+    assert_eq!(base,10.25);
+    assert_eq!(m.apply(23,base),11.375);
+    assert_eq!(m.apply(6,0.0),0.0);
+    assert_eq!(m.consume(23,0.0),0.0);
+    m.update_timed(0.5);
+    assert_eq!(m.apply(23,base),11.25);
+}
+
+#[test]
+fn stopping_only_timed_values_does_not_commit_them() {
+    let mut m=Modifiers::default();
+    m.add_timed(23,0.5,Add,7,false,0.5);
+    assert_eq!(m.stop_and_sum(7,|x|x.index==23 && !x.once),0.0);
+    assert_eq!(m.apply(23,10.0),10.5);
+    m.update_timed(0.5);
+    assert_eq!(m.apply(23,10.0),10.0);
+}

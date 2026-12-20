@@ -1354,7 +1354,7 @@ def handle_team_race_continue(payload: dict) -> dict:
     else:
         if counts["available_free_continue_num"] <= 0:
             return _refused()
-        race_ctx["continue_free_used"] = int(race_ctx.get("continue_free_used") or 0) + 1
+        smt.career_campaigns.consume_free(full_state, race_ctx)
     full_state[smt.RACE_CTX_KEY] = race_ctx
 
     # Roll the attempt back BEFORE re-running: the history row and the ladder

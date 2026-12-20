@@ -67,7 +67,7 @@ import logging
 import random
 
 from ... import epithets
-from ... import master_data
+from ... import master_data, region, career_events
 
 log = logging.getLogger("uma-server")
 
@@ -713,10 +713,35 @@ def is_rival_race(full_state: dict, program_id, turn) -> bool:
                for e in rival.get("array") or [])
 
 
-def rival_win_reward(full_state: dict, chara_info: dict, program_id) -> dict:
+def rival_win_reward(full_state: dict, chara_info: dict, program_id, running_style=None) -> dict:
     """+5 to two random stats and a skill hint drawn from the race's DISTANCE
     and the running style used. Returns {'stats': [...], 'skill_id': int|None}
     so the caller can apply it wherever it applies its other race rewards."""
+    if region.CURRENT_REGION.get() == "global":
+        # Captured wins pay either two stats or a hint. The split is not known;
+        # use an explicit equal-weight estimate, falling back to stats if empty.
+        rng = random.Random(f"tb-reward:{career_events.career_salt(full_state)}:{chara_info.get('turn')}:{program_id}")
+        course = _program_course(program_id)
+        style = int(running_style or chara_info.get("race_running_style") or 0)
+        if course and rng.random() < 0.5:
+            distance_tag = {"proper_distance_short": "201", "proper_distance_mile": "202",
+                            "proper_distance_middle": "203", "proper_distance_long": "204"}[distance_field(course["distance"])]
+            wanted = {distance_tag}
+            if 1 <= style <= 4:
+                wanted.add(str(100 + style))
+            axes = {str(t) for t in (101,102,103,104,201,202,203,204,501,502)}
+            allowed = wanted | {str(500 + int(course["ground"]))}
+            owned = {int(x.get("skill_id") or 0) for x in chara_info.get("skill_array") or ()}
+            capped = {(int(x.get("group_id") or 0), int(x.get("rarity") or 0)) for x in chara_info.get("skill_tips_array") or () if int(x.get("level") or 0) >= 5}
+            pool = []
+            for row in master_data.query("SELECT id, tag_id FROM skill_data WHERE rarity=1 AND is_general_skill=1 AND disable_singlemode=0 ORDER BY id"):
+                sid = int(row["id"])
+                tags = set(str(row["tag_id"]).split("/")) & axes
+                if tags & wanted and tags <= allowed and sid not in owned and master_data.skill_tip_key(sid) not in capped:
+                    pool.append(sid)
+            if pool:
+                return {"stats": [], "skill_id": rng.choice(pool)}
+        return {"stats": rng.sample(list(STATS), RIVAL_WIN_STAT_COUNT), "skill_id": None}
     rng = random.Random((int(program_id or 0) << 4) ^ 0x5A5A)
     stats = rng.sample(list(STATS), RIVAL_WIN_STAT_COUNT)
     course = _program_course(program_id)

@@ -111,12 +111,14 @@ def record_served(viewer_id, response: dict) -> None:
     events = data.get("unchecked_event_array")
     if not isinstance(events, list) or not events:
         return
+    full_state = state_store.get_state(viewer_id) or {}
+    if isinstance(full_state.get("idle_single_mode_run"), dict):
+        return
     ids = [e.get("story_id") for e in events if isinstance(e, dict) and e.get("story_id")]
     if not any(targets(s) for s in ids):
         return
     card_id = ((data.get("chara_info") or {}).get("card_id")) or 0
     trainee = _card_charas().get(card_id) or 0
-    full_state = state_store.get_state(viewer_id) or {}
     added = []
     for sid in ids:
         added += record(full_state, sid, trainee)

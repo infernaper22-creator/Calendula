@@ -253,6 +253,8 @@ def _active_event_id(now_ts: int) -> int | None:
             if row and (config.get("story_event_force", False) or row["start_date"] <= now_ts <= row["end_date"]):
                 return selected
             return None
+    if config.get("event_overwrite_all", False):
+        return None
     for row in _all_events():
         if row["start_date"] <= now_ts <= row["end_date"]:
             return row["story_event_id"]

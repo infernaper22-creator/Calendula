@@ -74,7 +74,7 @@ import logging
 import random
 
 from ... import event_engine
-from ... import master_data
+from ... import master_data, region
 from ..base import cap_bonus_for_scenario
 
 log = logging.getLogger(__name__)
@@ -537,6 +537,8 @@ def _hint_square_suits(sq: dict, chara_info: dict | None) -> bool:
         field = _hint_apt_field(vals[1])
         if field and int(chara_info.get(field) or 0) < _HIGH_APTITUDE_GRADE:
             return False
+        if region.CURRENT_REGION.get() == "global" and not _eligible_lesson_hints(chara_info, vals[1]):
+            return False
     return True
 
 
@@ -818,6 +820,14 @@ def _hint_apt_field(tag: int):
             or _GROUND_APT_FIELD.get(tag))
 
 
+def _eligible_lesson_hints(chara_info: dict, tag: int) -> list:
+    owned = {int(s.get("skill_id") or 0) for s in chara_info.get("skill_array") or ()}
+    capped = {(int(t.get("group_id") or 0), int(t.get("rarity") or 0))
+              for t in chara_info.get("skill_tips_array") or () if int(t.get("level") or 0) >= 5}
+    return [sid for sid in _hint_skill_ids(tag) if sid not in owned
+            and master_data.skill_tip_key(sid) not in capped]
+
+
 def _grant_hint(chara_info: dict, tag: int, level: int, rng=None) -> int | None:
     """Raise the hint level of a random (white, rarity=1) skill in this tag
     group that the trainee doesn't already own. Returns the skill id, or None
@@ -840,7 +850,8 @@ def _grant_hint(chara_info: dict, tag: int, level: int, rng=None) -> int | None:
         return None
     owned = {int(s.get("skill_id")) for s in (chara_info.get("skill_array") or [])
              if s.get("skill_id")}
-    pool = [s for s in candidates if s not in owned]
+    pool = (_eligible_lesson_hints(chara_info, tag) if region.CURRENT_REGION.get() == "global"
+            else [s for s in candidates if s not in owned])
     if not pool:
         return None
     skill_id = r.choice(pool)
@@ -1262,7 +1273,8 @@ def perform_live(full_state: dict, chara_info: dict, turn: int) -> dict:
     # live_start, before the first card exists -- is invisible: the payout had
     # already landed by the time "The First Concert Ends!" was drawn. It is paid
     # when THAT beat resolves instead (career_producers._resolve_grand_live_beat).
-    st["pending_payout"] = {"stat": stat_gain, "sp": sp, "fans": fans, "skill": skill}
+    st["pending_payout"] = {"stat": stat_gain, "sp": sp, "fans": fans, "skill": skill,
+                            "skill_level": 3 if live_type == GRAND_LIVE_TYPE and countable_songs(full_state) >= 22 else 1}
 
     # The segment's songs STAY in pending (next_live_id_array) for now -- that
     # array is the Live's SETLIST, and the capture still shows all four in it on
@@ -1355,7 +1367,7 @@ def apply_live_payout(full_state: dict, chara_info: dict) -> dict:
     chara_info["fans"] = chara_info.get("fans", 0) + payout["fans"]
     skill_id = payout.get("skill")
     if skill_id:
-        add_skill_tip(chara_info, skill_id, 1, rarity=skill_rarity(skill_id))
+        add_skill_tip(chara_info, skill_id, payout.get("skill_level", 1), rarity=skill_rarity(skill_id))
     return payout
 
 

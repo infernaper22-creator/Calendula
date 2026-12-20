@@ -186,7 +186,8 @@ def _billing() -> tuple:
 
 
 def _served_day() -> int:
-    return (patch._servertime() - _RESET_UTC_HOUR * 3600) // 86400
+    from .. import career_campaigns
+    return career_campaigns.day()
 
 
 def ticket_cap(now: int | None = None) -> int:
@@ -195,14 +196,14 @@ def ticket_cap(now: int | None = None) -> int:
     the SERVED time, the same clock the client tests campaign windows with."""
     now = int(now if now is not None else patch._servertime())
     try:
-        row = master_data.query_one(
-            "SELECT COALESCE(SUM(effect_value_1), 0) AS bonus FROM campaign_data "
-            "WHERE target_type=? AND effect_type_1=? AND start_time<=? AND end_time>=?",
-            (_CAMPAIGN_TARGET_DAILY_RACE, _CAMPAIGN_EFFECT_RACE_COUNT, now, now))
+        from .. import event_schedule
+        bonus = sum(int(r["effect_value_1"] or 0) for r in
+                    event_schedule.active_campaign_rows(_CAMPAIGN_EFFECT_RACE_COUNT, now)
+                    if r["target_type"] == _CAMPAIGN_TARGET_DAILY_RACE)
     except Exception:
         log.exception("daily race RaceCount campaign lookup failed; using the base cap")
         return _TICKET_CAP
-    return _TICKET_CAP + int(row["bonus"] if row else 0)
+    return _TICKET_CAP + bonus
 
 
 def _daily_state(full_state: dict) -> dict:

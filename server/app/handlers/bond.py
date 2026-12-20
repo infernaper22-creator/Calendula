@@ -184,7 +184,7 @@ def add_love_point(full_state: dict, chara_id: int, points: int) -> dict:
 
 # --------------------------------------------------------- note profiles --
 
-@functools.lru_cache(maxsize=1)
+@master_data.context_cache(maxsize=1)
 def _profile_rows() -> tuple:
     return tuple({"id": r["id"], "chara_id": r["chara_id"], "lock_type": r["lock_type"],
                   "lock_value": r["lock_value"]}
@@ -193,7 +193,7 @@ def _profile_rows() -> tuple:
                      "FROM note_profile ORDER BY id"))
 
 
-@functools.lru_cache(maxsize=1024)
+@master_data.context_cache(maxsize=1024)
 def _rows_for(chara_id: int) -> tuple:
     """The note_profile rows that describe THIS character: her own rows, plus
     -- for a TRAINEE only -- the generic chara_id 0 template every trainee
@@ -221,7 +221,7 @@ def _rows_for(chara_id: int) -> tuple:
 
 
 
-@functools.lru_cache(maxsize=1)
+@master_data.context_cache(maxsize=1)
 def _profile_chara_ids() -> tuple:
     """Released trainees plus characters with dedicated Trainer Notes profiles."""
     ids = {

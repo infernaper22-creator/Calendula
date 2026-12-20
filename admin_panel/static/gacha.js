@@ -132,11 +132,6 @@ export const gachaWin = {
               <option value="basic" ${outfitFilter === "basic" ? "selected" : ""}>Básico</option>
               <option value="alt" ${outfitFilter === "alt" ? "selected" : ""}>Alternativo</option>
             </select>
-            <select data-currency-filter aria-label="Filtro Moneda" title="Moneda">
-              <option value="all" ${currencyFilter === "all" ? "selected" : ""}>Moneda: Todas</option>
-              <option value="carats" ${currencyFilter === "carats" ? "selected" : ""}>Carats</option>
-              <option value="tickets" ${currencyFilter === "tickets" ? "selected" : ""}>Tickets / otras</option>
-            </select>
             <select data-carat-filter aria-label="Filtro carats gratuitos o de pago" title="Uso de carats">
               <option value="all" ${caratFilter === "all" ? "selected" : ""}>Carats: Todos</option>
               <option value="paid_only" ${caratFilter === "paid_only" ? "selected" : ""}>Solo pago</option>
@@ -151,7 +146,6 @@ export const gachaWin = {
           <div class="row" style="gap:8px;flex-wrap:wrap">
             <button class="btn sm" data-a="all">Select all</button>
             <button class="btn sm" data-a="none">Select none</button>
-            <button class="btn sm" data-a="reset">Use default rules</button>
             <span class="grow"></span><span class="pill">${shown}</span>
           </div>
         </div>

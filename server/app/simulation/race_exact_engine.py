@@ -4,7 +4,6 @@ from __future__ import annotations
 import atexit
 import base64
 import gzip
-import functools
 import json
 import os
 from pathlib import Path
@@ -26,12 +25,13 @@ _TABLES = (
 )
 _proc = None
 _proc_region = None
+_proc_pack = None
 _work_dir = None
 _pid = os.getpid()
 _lock = threading.Lock()
 
 
-@functools.lru_cache(maxsize=None)
+@master_data.context_cache(maxsize=4096)
 def _is_unique(skill_id):
     row = master_data.query_one("SELECT rarity FROM skill_data WHERE id=?", (skill_id,))
     return bool(row and row["rarity"] in (3, 4, 5))
@@ -41,29 +41,41 @@ def _close_worker():
     global _proc, _work_dir
     if _pid != os.getpid():
         return
-    if _proc is not None:
-        if _proc.poll() is None:
-            _proc.kill()
-        _proc.wait(timeout=2)
-        for stream in (_proc.stdin, _proc.stdout):
-            if stream is not None:
-                stream.close()
-        _proc = None
-    if _work_dir is not None:
-        shutil.rmtree(_work_dir, ignore_errors=True)
-        _work_dir = None
+    proc, _proc = _proc, None
+    work_dir, _work_dir = _work_dir, None
+    try:
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            finally:
+                for stream in (proc.stdin, proc.stdout):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except (OSError, ValueError):
+                            pass
+    finally:
+        if work_dir is not None:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 atexit.register(_close_worker)
 
 
 def _worker():
-    global _proc, _proc_region, _work_dir
+    global _proc, _proc_region, _proc_pack, _work_dir
+    from .. import custom_support
     current = region.CURRENT_REGION.get()
-    if _proc is not None and _proc.poll() is None and _proc_region == current:
+    pack = custom_support.CURRENT_PACK.get()
+    if _proc is not None and _proc.poll() is None and _proc_region == current and _proc_pack == pack:
         return _proc
     _close_worker()
     _proc_region = current
+    _proc_pack = pack
     executable = Path(os.environ.get("UMA_RACE_EXACT_RS_EXE") or
                       _SERVER / "race_exact_rs/target/release" /
                       ("race_exact_rs.exe" if os.name == "nt" else "race_exact_rs"))
@@ -71,21 +83,53 @@ def _worker():
                   _SERVER / ("data/race_param_define.json" if current == "jp"
                             else "data/race_param_define_global.json"))
     _work_dir = tempfile.mkdtemp(prefix=f"uma-{current}-race-")
-    master = Path(_work_dir) / "master.json"
-    master.write_text(json.dumps({table: [dict(row) for row in master_data.query(
-        f'SELECT * FROM "{table}"')] for table in _TABLES}), encoding="utf-8")
-    # Research switches and interventions must never affect live races.
-    env = {key: value for key, value in os.environ.items() if not key.startswith("RX_")}
-    _proc = subprocess.Popen(
-        [str(executable), "serve", "--master", str(master), "--assets", str(assets)],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        text=True, encoding="utf-8", env=env,
-    )
+    try:
+        master = Path(_work_dir) / "master.json"
+        master.write_text(json.dumps({table: [dict(row) for row in master_data.query(
+            f'SELECT * FROM "{table}"')] for table in _TABLES}), encoding="utf-8")
+        # Research switches and interventions must never affect live races.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("RX_")}
+        _proc = subprocess.Popen(
+            [str(executable), "serve", "--master", str(master), "--assets", str(assets)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", env=env,
+        )
+    except BaseException:
+        _close_worker()
+        raise
     return _proc
 
 
+def _validate_reply(result, race_input):
+    """Reject incomplete/mismatched transport replies before handlers see them."""
+    if not isinstance(result, dict):
+        raise ValueError("worker response is not an object")
+    if "error" in result:
+        return  # a valid application error, not a broken transport
+    n = len(race_input["horses"])
+    if result.get("runner_count") != n:
+        raise ValueError("worker runner count mismatch")
+    for key in ("frames", "results", "events"):
+        if not isinstance(result.get(key), list):
+            raise ValueError(f"worker response missing {key}")
+    if len(result["results"]) != n or not result["frames"]:
+        raise ValueError("worker returned incomplete race")
+    if any(not isinstance(f, dict) or not isinstance(f.get("horses"), list)
+           or len(f["horses"]) != n for f in result["frames"]):
+        raise ValueError("worker frame runner count mismatch")
+    if "diagnostics" not in result or "version" not in result or "distance_diff_max" not in result:
+        raise ValueError("worker response missing metadata")
+    provenance = result.get("provenance")
+    if provenance is not None:
+        if not isinstance(provenance, dict):
+            raise ValueError("worker response invalid provenance")
+        for key in ("region", "seed"):
+            if key in race_input and provenance.get(key) != race_input[key]:
+                raise ValueError(f"worker response {key} mismatch")
+
+
 def run_input(race_input: dict) -> dict:
-    """One seeded race; reuse immutable assets/master data, retry a dead worker once."""
+    """One seeded race; discard broken transport and retry with identical input."""
     global _pid, _proc, _work_dir, _lock
     if _pid != os.getpid():
         # A process-pool child gets its own worker; never kill the parent's worker.
@@ -93,28 +137,35 @@ def run_input(race_input: dict) -> dict:
             stream.close()
         _pid, _proc, _work_dir, _lock = os.getpid(), None, None, threading.Lock()
     payload = json.dumps(race_input, allow_nan=False)
+    last_error = None
     with _lock:
         for _ in range(2):
             proc = _worker()
             timeout = max(30.0, 0.002 * len(race_input["horses"]) ** 2)
             watchdog = threading.Timer(timeout, proc.kill)
+            watchdog.daemon = True
             watchdog.start()
             try:
                 proc.stdin.write(payload + "\n")
                 proc.stdin.flush()
                 line = proc.stdout.readline()
-            except (BrokenPipeError, OSError, ValueError):
-                line = ""
+                if not line:
+                    raise ValueError("worker produced no output")
+                result = json.loads(line)
+                _validate_reply(result, race_input)
+            except (OSError, ValueError) as exc:
+                last_error = exc
+                result = None
             finally:
                 watchdog.cancel()
-            if not line:
+                watchdog.join()
+            if result is None:
                 _close_worker()
                 continue
-            result = json.loads(line)
             if "error" in result:
                 raise RuntimeError(f"race_exact_rs: {result['error']}")
             return result
-    raise RuntimeError("race_exact_rs worker failed twice")
+    raise RuntimeError(f"race_exact_rs worker failed twice: {last_error}") from last_error
 
 
 def build_input(horses, course_set_id, ground, weather, season, seed, gates,
@@ -140,7 +191,10 @@ def build_input(horses, course_set_id, ground, weather, season, seed, gates,
         for name in ("proper_distance_short", "proper_distance_mile", "proper_distance_middle", "proper_distance_long",
                      "proper_running_style_nige", "proper_running_style_senko", "proper_running_style_sashi", "proper_running_style_oikomi",
                      "proper_ground_turf", "proper_ground_dirt"):
-            h[name] = int(h.get(name, 7) or 7)
+            # Zero is an explicit master aptitude, not a missing value.
+            # Keep the existing default only for absent/null fields.
+            value = h.get(name)
+            h[name] = 7 if value is None else int(value)
         h["running_style"] = int(h.get("running_style") or 2)
         h["motivation"] = int(h.get("motivation") or 3)
         h["chara_id"] = int(h.get("chara_id") or (h.get("card_id") or 0) // 100)
@@ -216,13 +270,25 @@ def encode_snapshot(snapshot):
 def adapt_result(snapshot, seed, course_set_id, gates, gate_to_original, horses):
     """Keep wire order for playback; expose original horse order to existing handlers."""
     n = len(horses)
+    if (len(gate_to_original) != n
+            or any(type(i) is not int for i in gate_to_original)
+            or set(gate_to_original) != set(range(n))):
+        raise ValueError("runner mapping must be a permutation")
+
+    def original_index(index):
+        # Python negative indexes alias another runner instead of failing.
+        # Reject malformed references instead of attributing effects to them.
+        if type(index) is not int or not 0 <= index < n:
+            raise ValueError(f"invalid runner reference: {index!r}")
+        return gate_to_original[index]
+
     frames = []
     for frame in snapshot["frames"]:
         runners = [None] * n
         for wire, h in enumerate(frame["horses"]):
             runners[gate_to_original[wire]] = {"pos": h["distance"], "speed": h["speed"] / 100,
                 "lane": h["lane"] / 10000, "hp": h["hp"], "tempt": h["tempt"],
-                "block": gate_to_original[h["block"]] if h["block"] >= 0 else -1}
+                "block": original_index(h["block"]) if h["block"] >= 0 else -1}
         frames.append({"t": frame["t"], "horses": runners})
     results = [None] * n
     for wire, r in enumerate(snapshot["results"]):
@@ -234,14 +300,16 @@ def adapt_result(snapshot, seed, course_set_id, gates, gate_to_original, horses)
     for e in snapshot["events"]:
         if e["type"] == 3:
             wire, skill, duration, _, mask, _ = e["params"]
-            skills.append({"horseIndex": gate_to_original[wire], "skillId": skill, "t": e["t"],
+            skills.append({"horseIndex": original_index(wire), "skillId": skill, "t": e["t"],
                 "duration": duration / 10000 if duration >= 0 else -1,
-                "targets": [gate_to_original[j] for j in range(n) if mask & (1 << j)],
+                # Native output is a signed 32-bit mask. Python's negative ints
+                # otherwise sign-extend into unrelated runner indexes >= 32.
+                "targets": [gate_to_original[j] for j in range(min(n, 32)) if mask & (1 << j)],
                 "isUnique": _is_unique(skill)})
         elif e["params"]:
-            events.append({"horseIndex": gate_to_original[e["params"][0]], "type": e["type"], "t": e["t"]})
+            events.append({"horseIndex": original_index(e["params"][0]), "type": e["type"], "t": e["t"]})
     for e in snapshot.get("rushing_events", []):
-        skills.append({"horseIndex": gate_to_original[e["horse"]], "skillId": "kakari",
+        skills.append({"horseIndex": original_index(e["horse"]), "skillId": "kakari",
             "t": e["t"], "duration": e["duration"], "isUnique": False})
     skills.sort(key=lambda e: e["t"])
     return {"seed": seed, "engine": "race_exact_rs", "frames": frames, "results": results,

@@ -14,6 +14,7 @@ endpoint without a handler gets a bare success envelope and a warning naming it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import logging.handlers
 import os
@@ -27,14 +28,15 @@ from ..admin_lifecycle import lifespan
 if region.PROCESS_REGION != "jp":
     raise RuntimeError("app.jp.server needs UMA_REGION=jp (use ./start-server.sh --region jp)")
 
-# Same policy as Global's main.py: console at UMA_LOG_LEVEL, file always DEBUG.
+# Normal operation: no DEBUG output unless explicitly requested.
 _LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
 _LOG_DIR.mkdir(exist_ok=True)
 _file_handler = logging.handlers.RotatingFileHandler(
     _LOG_DIR / "server_jp.log", maxBytes=20_000_000, backupCount=3, encoding="utf-8")
-_file_handler.setLevel(logging.DEBUG)
+_level = os.environ.get("UMA_LOG_LEVEL", "INFO").upper()
+_file_handler.setLevel(_level)
 _file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s | %(message)s"))
-logging.basicConfig(level=logging.DEBUG, handlers=[logging.StreamHandler(), _file_handler])
+logging.basicConfig(level=_level, handlers=[logging.StreamHandler(), _file_handler])
 logging.getLogger().handlers[0].setLevel(os.environ.get("UMA_LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("uma-server")
 
@@ -124,6 +126,13 @@ def _played_branch(endpoint: str, payload: dict) -> int | None:
 
 
 def handle(endpoint: str, payload: dict, sid) -> dict:
+    from .. import profile_sessions
+    payload = flatten_request_common(payload)
+    return profile_sessions.routed(endpoint, payload, sid,
+                                   lambda actual: _handle_profile(endpoint, actual, sid))
+
+
+def _handle_profile(endpoint: str, payload: dict, sid) -> dict:
     """One JP request through the shared pipeline: the JP request form in, the
     JP reply form out. dispatch() below and the in-process tools share it."""
     payload = flatten_request_common(payload)
@@ -159,7 +168,7 @@ async def dispatch(endpoint_path: str, request: Request) -> Response:
     headers = dict(request.headers)
 
     try:
-        decoded = transport.open_request(raw, headers, keys.private_scalar(), arming.SESSIONS)
+        decoded = await asyncio.to_thread(transport.open_request, raw, headers, keys.private_scalar(), arming.SESSIONS)
     except transport.WrongKey as exc:
         log.error("JP %s: %s -- is the Hachimi plugin loaded and armed?", endpoint, exc)
         return Response(status_code=400)
@@ -167,6 +176,18 @@ async def dispatch(endpoint_path: str, request: Request) -> Response:
         log.error("JP %s: %s", endpoint, exc)
         return Response(status_code=400)
 
+    from .. import idle_jobs
+    payload = decoded.payload if isinstance(decoded.payload, dict) else {}
+    if not await idle_jobs.wait_for_result(endpoint, flatten_request_common(payload), decoded.sid,
+                                           disconnected=request.is_disconnected):
+        return Response(status_code=204)  # socket already gone; do not mutate a session
+    body, extra_headers = await asyncio.to_thread(_process, endpoint, headers, decoded)
+    return Response(content=body, media_type="application/x-msgpack; charset=utf-8",
+                    headers={"Cache-Control": "max-age=0, no-cache, no-store",
+                             "Pragma": "no-cache", **extra_headers})
+
+
+def _process(endpoint, headers, decoded):
     endpoints.remember_session(decoded)
     token = endpoints.CURRENT_REQUEST.set(decoded)
     try:
@@ -178,7 +199,4 @@ async def dispatch(endpoint_path: str, request: Request) -> Response:
 
     wire = transport.seal_reply(resp, decoded)
     body, extra_headers = transport.encode_http_body(wire, headers.get("accept-encoding", ""))
-    # `WIRE` the real server's reply headers (TLS proxy in front of Cygames).
-    return Response(content=body, media_type="application/x-msgpack; charset=utf-8",
-                    headers={"Cache-Control": "max-age=0, no-cache, no-store",
-                             "Pragma": "no-cache", **extra_headers})
+    return body, extra_headers

@@ -20,6 +20,12 @@ def main():
     p.add_argument("--outing-id", type=int, default=226)
     p.add_argument("--outing-start", default="2026-12-14")
     p.add_argument("--outing-end", default="2026-12-28")
+    p.add_argument("--limited-id", type=int, default=1)
+    p.add_argument("--limited-start", default="2026-12-14")
+    p.add_argument("--limited-end", default="2026-12-28")
+    p.add_argument("--campaign-id", type=int, default=225, help="Supported misc campaign_data.campaign_id")
+    p.add_argument("--campaign-start", default="2026-12-14")
+    p.add_argument("--campaign-end", default="2026-12-28")
     a = p.parse_args()
     import os, hashlib
     os.environ["MASTER_MDB_PATH"] = str(a.master.resolve())
@@ -29,6 +35,8 @@ def main():
         {"kind":"story", "id":a.story_id, "start_date":a.story_start, "end_date":a.story_end},
         {"kind":"transfer", "id":a.transfer_id, "start_date":a.transfer_start, "end_date":a.transfer_end},
         {"kind":"outing", "id":a.outing_id, "start_date":a.outing_start, "end_date":a.outing_end},
+        {"kind":"limited", "id":a.limited_id, "start_date":a.limited_start, "end_date":a.limited_end},
+        {"kind":"campaign", "id":a.campaign_id, "start_date":a.campaign_start, "end_date":a.campaign_end},
     ]
     with tempfile.TemporaryDirectory(prefix="uma-event-window-") as td:
         out = Path(td) / "master.mdb"
@@ -46,11 +54,17 @@ def main():
             transfer = dict(zip([x[1] for x in dst.execute("PRAGMA table_info(transfer_event_data)")],
                                 dst.execute("SELECT * FROM transfer_event_data WHERE transfer_event_id=?", (a.transfer_id,)).fetchone()))
             outing = dst.execute("SELECT start_time,end_time FROM campaign_data WHERE campaign_id=?", (a.outing_id,)).fetchone()
+            limited = dst.execute("SELECT start_date,end_date,item_exchange_top_id FROM limited_exchange WHERE id=?", (a.limited_id,)).fetchone()
+            campaign = dst.execute("SELECT start_time,end_time,effect_type_1 FROM campaign_data WHERE campaign_id=?", (a.campaign_id,)).fetchone()
+            shop = dst.execute("SELECT start_date,end_date FROM item_exchange_top WHERE id=?", (limited["item_exchange_top_id"],)).fetchone()
             assert story["start_date"] < story["end_date"] and transfer["start_date"] < transfer["end_date"]
             assert outing and outing["start_time"] < outing["end_time"]
+            assert limited and limited["start_date"] < limited["end_date"]
+            assert shop and shop["start_date"] < shop["end_date"]
+            assert campaign and campaign["start_time"] < campaign["end_time"]
             after = hashlib.sha256(a.master.read_bytes()).hexdigest()
             assert before == after, "Source master.mdb was modified"
-            print(json.dumps({"ok":True,"integrity":"ok","source_master_unchanged":True,"story":{"id":a.story_id,"start_date":story["start_date"],"end_date":story["end_date"]},"transfer":{"id":a.transfer_id,"start_date":transfer["start_date"],"end_date":transfer["end_date"]},"outing":{"id":a.outing_id,"start_time":outing["start_time"],"end_time":outing["end_time"]}},indent=2))
+            print(json.dumps({"ok":True,"integrity":"ok","source_master_unchanged":True,"story":{"id":a.story_id,"start_date":story["start_date"],"end_date":story["end_date"]},"transfer":{"id":a.transfer_id,"start_date":transfer["start_date"],"end_date":transfer["end_date"]},"outing":{"id":a.outing_id,"start_time":outing["start_time"],"end_time":outing["end_time"]},"limited":{"id":a.limited_id,"start_date":limited["start_date"],"end_date":limited["end_date"],"shop_window":[shop["start_date"],shop["end_date"]]},"campaign":{"id":a.campaign_id,"effect_type":campaign["effect_type_1"],"start_time":campaign["start_time"],"end_time":campaign["end_time"]}},indent=2))
         finally:
             src.close(); dst.close()
 

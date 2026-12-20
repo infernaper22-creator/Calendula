@@ -172,6 +172,14 @@ def _total_score(summary: dict) -> int:
                                       "nickname", "gallery"))
 
 
+def current_archive_score(full_state: dict, roster=None) -> int:
+    """Read-only score shared by Note and profile; never settles rank rewards."""
+    if roster is None:
+        roster = full_state.get(trained_chara.ROSTER_KEY) or []
+    return _total_score(_score_summary(full_state,
+        full_state.get(NOTE_STATE_KEY) or {}, roster))
+
+
 def _rank_for(score: int) -> int:
     row = master_data.query_one(
         "SELECT MAX(id) AS r FROM directory WHERE required_point <= ?", (score,))
@@ -230,33 +238,20 @@ def _grant_rank_rewards(viewer_id, note: dict, rank: int) -> list:
     return [{"item_type": cat, "item_id": iid, "item_num": num} for cat, iid, num in rewards]
 
 
-_release_cache: list | None = None
-
-
 def _release_card_array() -> list:
-    """Global 1.36.0 released trainee cards.
+    """Existing released trainee-card catalogue, queried in the active master.
 
-    The official server returns 117 card IDs.
-    Card 100103 is present in master.mdb but absent
-    from the official release_card_array.
+    Keep the observed Global exclusion of card 100103 and existing selection
+    semantics. Do not retain a process-global list across regional/pack contexts.
+    This is release metadata, not player inventory.
     """
-    global _release_cache
-
-    if _release_cache is None:
-        _release_cache = [
-            r["id"]
-            for r in master_data.query(
-                """
-                SELECT id
-                FROM card_data
-                WHERE id < 9000000
-                  AND id != 100103
-                ORDER BY id
-                """
-            )
-        ]
-
-    return list(_release_cache)
+    return [
+        r["id"]
+        for r in master_data.query(
+            "SELECT id FROM card_data WHERE id < 9000000 "
+            "AND id != 100103 ORDER BY id"
+        )
+    ]
 
 
 def _directory_card_array(viewer_id, full_state: dict, roster: list, card_id=None) -> list:
@@ -354,12 +349,6 @@ def handle_note_index(payload: dict) -> dict:
         "directory_card_array": (_directory_card_array(viewer_id, full_state, roster)
                                  if payload.get("request_directory_card") else []),
     })
-
-    import json
-    log.warning(
-        "[NOTES INDEX RESPONSE] %s",
-        json.dumps(response, ensure_ascii=False, default=str)
-    )
 
     return response
 
@@ -515,12 +504,6 @@ def handle_trainer_note(payload: dict) -> dict:
         "update_user_chara_array": [],
         "new_chara_profile_array": profiles
     })
-
-    import json
-    log.warning(
-        "[TRAINER NOTE RESPONSE] %s",
-        json.dumps(response, ensure_ascii=False, default=str)
-    )
 
     return response
 

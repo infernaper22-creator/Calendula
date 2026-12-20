@@ -4,7 +4,7 @@
 import { act, call, dateTime, esc, gameIcon, icon, keepScroll, loadCatalog, store } from "./core.js";
 import { ask, empty, itemRow, itemSearch, opts, picker, supportRow, supportSearch, targetPicker, umaRow, umaSearch } from "./widgets.js";
 
-const TABS = [["mail", "Mail"], ["paid", "Paid features"], ["titles", "Titles"], ["epithets", "Epithets"], ["songs", "Songs"], ["friends", "Friend cards"]];
+const TABS = [["mail", "Mail"], ["paid", "Paid features"], ["titles", "Titles"], ["epithets", "Epithets"], ["songs", "Songs"]];
 const KINDS = [["item", "Item"], ["90", "Carats"], ["50", "Uma card"], ["51", "Support card"], ["102", "Star pieces"], ["80", "Song"], ["70", "Outfit"]];
 const PAID = { umasuku: "Umasuku (daily carats pass)", umaplan: "Umaplan (pick-two inspiration)", reroll_pass: "Spark re-roll pass", order_pass: "Spark order pass" };
 const REWARD = { 90: "Carats", 50: "Uma", 51: "Support", 70: "Outfit", 80: "Song", 102: "Pieces" };
@@ -17,7 +17,9 @@ export const moreWin = {
     let cat = null, d = {}, mail = { kind: "item", id: null, label: "", num: 1, msg: "", copies: 1 }, epChara = null, q = "";
     body.classList.add("flush");
 
+    let revision = 0;
     async function load() {
+      const token = ++revision;
       try {
         cat = await loadCatalog();
         const t = win.state.tab;
@@ -28,9 +30,9 @@ export const moreWin = {
         if (t === "songs") d.songs = await call("music.list");
         if (t === "friends") d.friends = await call("friends.list");
       } catch (ex) { body.innerHTML = empty(esc(ex.message)); return; }
-      render();
+      if (token === revision) render();
     }
-    const tabs = () => `<div class="tabs" style="margin:0">${TABS.map(([k, t]) => `<button data-tab="${k}" class="${win.state.tab === k ? "on" : ""}">${t}</button>`).join("")}</div>`;
+    const tabs = () => win.state.embeddedAccount ? "" : `<div class="tabs" style="margin:0">${TABS.map(([k, t]) => `<button data-tab="${k}" class="${win.state.tab === k ? "on" : ""}">${t}</button>`).join("")}</div>`;
     const frame = (top, main, foot = "") => `<div class="pane-top">${tabs()}${top}</div><div class="pane-scroll">${main}</div>${foot ? `<div class="pane-foot">${foot}</div>` : ""}`;
     const search = (ph) => `<div class="filters"><label class="search"><span>${icon("search")}</span><input type="text" data-q placeholder="${ph}" value="${esc(q)}" spellcheck="false"></label></div>`;
 

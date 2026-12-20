@@ -7,7 +7,7 @@ import json
 import sqlite3
 import time
 
-from app import accounts
+from app import accounts, player_profiles, profile_sessions
 from app import paid_features as PF
 from app import region
 from app import state as state_store
@@ -42,7 +42,15 @@ def _account_rows() -> dict:
 
 @op("users.list")
 def users_list(viewer, args):
-    present = [r[0] for r in _q("SELECT viewer_id FROM viewer_state_present")]
+    # Complete old auxiliary rows and convert every stored injection exactly
+    # once, before listing (including friends not yet opened in the client).
+    for vid in state_store.all_viewer_ids():
+        if player_profiles.valid_id(vid):
+            if not player_profiles.complete(vid):
+                player_profiles.ensure(vid)
+            player_profiles.migrate(vid)
+            player_profiles.audit_graph(vid)
+    present = [r[0] for r in _q("SELECT viewer_id FROM viewer_state_present") if player_profiles.complete(r[0])]
     sizes: dict = {}
     for vid, n, total in _q("SELECT viewer_id, COUNT(*), SUM(length(value)) FROM viewer_state_kv GROUP BY viewer_id"):
         sizes[vid] = (n, total)
@@ -76,7 +84,8 @@ def users_list(viewer, args):
             "account": bool(a), "default": vid == DEFAULT_VIEWERS[region_name()],
         })
     out.sort(key=lambda u: -(u["last_seen"] or 0))
-    return {"region": region_name(), "default": DEFAULT_VIEWERS[region_name()], "users": out}
+    return {"region": region_name(), "default": DEFAULT_VIEWERS[region_name()], "users": out,
+            "routes": profile_sessions.status(), "devices": profile_sessions.devices()}
 
 
 def _user_info(full_state) -> dict:
@@ -185,9 +194,11 @@ def users_cancel_deletion(viewer, args):
 def users_delete(viewer, args):
     if str(args.get("confirm")) != viewer:
         raise OpError("Type the viewer id to confirm.")
+    if profile_sessions.is_bound(viewer) and (accounts.get_account(viewer) or {}).get("sid"):
+        raise OpError("This profile has an active game binding. Close the game and release the binding first.")
+    player_profiles.remove_links(viewer)
     state_store.delete_state(viewer)
-    if args.get("account_row", True):
-        accounts.delete_account(viewer)
+    accounts.delete_account(viewer)
     return {"deleted": viewer}
 
 
@@ -204,13 +215,22 @@ def users_copy(viewer, args):
     target = state_store.get_state(viewer)
     if target is not None and not args.get("overwrite"):
         raise OpError("This viewer already has a save; tick overwrite to replace it.")
+    if profile_sessions.is_bound(viewer):
+        raise OpError("Cannot overwrite a profile bound to a game session.")
+    for key in ("injected_friend_support_cards", "profile_loan_preferences", "house_lender",
+                "legacy_lender_profile", "house_friends_initialized", "career_rented_veteran"):
+        data.pop(key, None)
+    data.pop("idle_job_monitor", None)
+    data["profile_loans_migrated_v1"] = True
+    if data.get("single_mode_team") or data.get("career_save_slots"):
+        raise OpError("Finish or clear the source career before copying a profile.")
     _retarget(data, viewer)
     fresh = target if target is not None else {}
     for k in list(fresh.keys()):
         del fresh[k]
     fresh.update(data)
     save(viewer, fresh)
-    accounts.touch(viewer)
+    player_profiles.ensure(viewer)
     return {"keys": len(data)}
 
 
@@ -226,17 +246,99 @@ def _retarget(data: dict, viewer: str) -> None:
         usc = card.get("user_support_card")
         if isinstance(usc, dict):
             usc["viewer_id"] = vid_int
-    for rec in data.get("legacy_roster") or []:
-        if isinstance(rec, dict) and "viewer_id" in rec:
-            rec["viewer_id"] = vid_int
+    for key in ("legacy_roster", "legacy_roster_pre_house", "support_card_collection", "card_collection", "chara_collection"):
+        for rec in data.get(key) or []:
+            if isinstance(rec, dict) and "viewer_id" in rec:
+                rec["viewer_id"] = vid_int
+    # The directory is rebuilt from the new owners actual data.
+    data.pop("social_directory_card", None)
 
 
 @op("users.new", label="Create save")
 def users_new(viewer, args):
-    """An empty save row for a fresh viewer id; the server seeds the rest on
-    its first load/index."""
-    if state_store.get_state(viewer) is not None:
-        raise OpError("That viewer already has a save.")
-    save(viewer, {})
-    accounts.touch(viewer)
+    if not player_profiles.valid_id(viewer):
+        raise OpError("Invalid viewer ID.")
+    if state_store.get_state(viewer) is not None or accounts.get_account(viewer) or player_profiles.deleted(viewer):
+        raise OpError("That viewer already exists.")
+    player_profiles.ensure(viewer, args.get("name"))
     return {"id": viewer, "created": time.time()}
+
+
+@op("users.activate")
+def users_activate(viewer, args):
+    try:
+        return profile_sessions.select(args.get("origin"), viewer)
+    except ValueError as ex:
+        raise OpError(str(ex)) from ex
+
+
+@op("users.release")
+def users_release(viewer, args):
+    if str(args.get("confirm")) != viewer:
+        raise OpError("Confirm the viewer ID.")
+    try:
+        return profile_sessions.release(viewer)
+    except ValueError as ex:
+        raise OpError(str(ex)) from ex
+
+
+@op("users.devices")
+def users_devices(viewer, args):
+    data = profile_sessions.device_inventory()
+    # Unmanaged origins can be protected explicitly without selecting a
+    # different profile; no changes to ordinary unbound account logins.
+    if data["supported"]:
+        managed = {o["origin"] for o in data["origins"]}
+        data["available"] = [v for v in profile_sessions.devices()
+                             if v not in managed and player_profiles.complete(v)
+                             and not profile_sessions.is_bound(v)]
+    return data
+
+
+@op("users.device_protect")
+def users_device_protect(viewer, args):
+    if region_name() != "global":
+        raise OpError("Device management is available for Global only.")
+    try:
+        # Never change an existing pending selection.
+        if profile_sessions.is_bound(viewer):
+            raise ValueError("This origin is already managed or bound.")
+        return profile_sessions.select(viewer, viewer, only_new=True)
+    except ValueError as ex:
+        raise OpError(str(ex)) from ex
+
+
+@op("users.device_manage")
+def users_device_manage(viewer, args):
+    try:
+        return profile_sessions.manage_device(viewer, args.get("device"), args.get("action"), args.get("name"))
+    except ValueError as ex:
+        raise OpError(str(ex)) from ex
+
+
+@op("users.idle_jobs")
+def idle_jobs_monitor(viewer, args):
+    from app.idle_jobs import KEY, MONITOR, active
+    runs = state_store.all_states_for_key(KEY)
+    monitors = state_store.all_states_for_key(MONITOR)
+    names = _per_key("load_index", "json_extract(value, '$.data.user_info.name')")
+    jobs = []
+    for vid, run in runs.items():
+        if not isinstance(run, dict):
+            continue
+        progress = monitors.get(vid) or {}
+        if progress.get("job_id") != run.get("job_id"):
+            progress = {}
+        result = run.get("simulation_result") or {}
+        status = ("failed" if run.get("simulation_failed") else
+                  "complete" if run.get("simulation_complete") else
+                  progress.get("status", "queued") if active(run) else "inactive")
+        jobs.append({"viewer": vid, "name": names.get(vid) or vid,
+                     "scenario": (run.get("start_chara") or {}).get("scenario_id"),
+                     "status": status, "turn": result.get("turn", progress.get("turn", 1)),
+                     "actions": result.get("actions", progress.get("actions", 0)),
+                     "attempt": progress.get("attempt", 0),
+                     "queued_at": run.get("queued_at"), "updated_at": progress.get("updated_at"),
+                     "ready_at": run.get("ready_at"), "error": run.get("simulation_error")})
+    jobs.sort(key=lambda j: (j["status"] not in ("running", "queued"), -(j["queued_at"] or 0)))
+    return {"region": region_name(), "jobs": jobs}

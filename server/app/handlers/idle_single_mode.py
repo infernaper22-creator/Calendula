@@ -13,11 +13,11 @@ import functools
 import json
 import logging
 import time
-from threading import Thread
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import accounts, config
+from .. import accounts, config, custom_support, idle_jobs, master_data
 from .. import region
 from .. import state as state_store
 from . import independent_training_controller, registry, single_mode_team, stamina
@@ -44,7 +44,8 @@ _TIME_FMT = "%Y-%m-%d %H:%M:%S"
 
 
 def _time_str(ts: float) -> str:
-    return datetime.fromtimestamp(ts, _CLIENT_TZ).strftime(_TIME_FMT)
+    tz = timezone(timedelta(hours=9)) if region.CURRENT_REGION.get() == "jp" else timezone.utc
+    return datetime.fromtimestamp(ts, tz).strftime(_TIME_FMT)
 
 
 def _account_reward_snapshot(viewer_id) -> dict:
@@ -97,6 +98,12 @@ def _account_reward_summary(full_state: dict, snapshot: dict, fan_gain: int) -> 
     """Return only account rewards actually credited during the simulated run."""
     snapshot = snapshot or {}
 
+    def baseline_counts(key):
+        # Account snapshots pass through JSON persistence, which converts
+        # integer keys to strings. Comparing int IDs to str keys treated the
+        # whole wallet/inventory as new rewards on every idle result.
+        return {int(k): int(v) for k,v in (snapshot.get(key) or {}).items()}
+
     def counts(rows, id_key, count_key):
         out = {}
         for row in rows or []:
@@ -120,25 +127,33 @@ def _account_reward_summary(full_state: dict, snapshot: dict, fan_gain: int) -> 
 
     items_now = counts(full_state.get("item_list_state"), "item_id", "number")
     pieces_now = counts(full_state.get("piece_list_state"), "piece_id", "piece_num")
-    item_delta = [{"item_id": ident, "number": count - int((snapshot.get("items") or {}).get(ident, 0))}
+    items_before, pieces_before = baseline_counts("items"), baseline_counts("pieces")
+    # Old runs without a recorded baseline cannot prove account grants.
+    item_delta = [{"item_id": ident, "number": count - items_before.get(ident, 0)}
                   for ident, count in sorted(items_now.items())
-                  if count > int((snapshot.get("items") or {}).get(ident, 0))]
-    piece_delta = [{"piece_id": ident, "piece_num": count - int((snapshot.get("pieces") or {}).get(ident, 0))}
+                  if count > items_before.get(ident, 0)] if "items" in snapshot else []
+    piece_delta = [{"piece_id": ident, "piece_num": count - pieces_before.get(ident, 0)}
                    for ident, count in sorted(pieces_now.items())
-                   if count > int((snapshot.get("pieces") or {}).get(ident, 0))]
+                   if count > pieces_before.get(ident, 0)] if "pieces" in snapshot else []
     wallet = full_state.get("coin_info_state") or {}
-    fcoin_delta = max(0, int(wallet.get("fcoin") or 0) - int(snapshot.get("fcoin") or 0))
+    fcoin_delta = (max(0, int(wallet.get("fcoin") or 0) - int(snapshot.get("fcoin") or 0))
+                   if "fcoin" in snapshot else 0)
+
+    def additions(state_key, id_key, baseline_key):
+        if baseline_key not in snapshot:
+            return []
+        return new_rows(full_state.get(state_key), id_key, snapshot[baseline_key])
     return {
         "add_item_list": item_delta,
         "add_piece_list": piece_delta,
-        "add_card_list": new_rows(full_state.get("card_collection"), "card_id", snapshot.get("cards")),
+        "add_card_list": additions("card_collection", "card_id", "cards"),
         "add_card_bonus_info": None,
-        "add_support_card_list": new_rows(full_state.get("support_card_collection"), "support_card_id", snapshot.get("support_cards")),
+        "add_support_card_list": additions("support_card_collection", "support_card_id", "support_cards"),
         "add_support_card_num_array": [],
         "add_honor_list": [],
-        "add_chara_list": new_rows(full_state.get("chara_collection"), "chara_id", snapshot.get("charas")),
-        "add_cloth_list": new_rows(full_state.get("cloth_list_state"), "cloth_id", snapshot.get("cloths")),
-        "add_music_list": new_rows(full_state.get("music_list_state"), "music_id", snapshot.get("music")),
+        "add_chara_list": additions("chara_collection", "chara_id", "charas"),
+        "add_cloth_list": additions("cloth_list_state", "cloth_id", "cloths"),
+        "add_music_list": additions("music_list_state", "music_id", "music"),
         "add_story_id_array": [],
         "add_fcoin": fcoin_delta,
         "add_present_num": 0,
@@ -259,52 +274,61 @@ def _progress_response(viewer_id, run: dict) -> dict:
     })
 
 
-def _run_simulation_worker(viewer_id, start_info: dict) -> None:
-    """Advance the Career off the HTTP event loop under the viewer's lock."""
-    with accounts.viewer_lock(viewer_id):
-        try:
-            simulation_result = independent_training_controller.simulate(
-                viewer_id, copy.deepcopy(start_info))
-        except Exception as exc:
-            log.exception("idle_single_mode: independent Career simulation failed for viewer %s",
-                          viewer_id)
-            full_state = state_store.get_state(viewer_id) or {}
-            run = full_state.get(IDLE_RUN_KEY) or {}
-            run.update({"simulation_active": False, "simulation_complete": False,
-                        "simulation_failed": True, "simulation_error": str(exc)[:500]})
-            full_state[IDLE_RUN_KEY] = run
-            state_store.save_state(viewer_id, full_state)
-            return
+def _simulate_and_finish(viewer_id, start_info: dict, progress=None) -> None:
+    """Called only against isolated state; exceptions discard the entire run."""
+    simulation_result = independent_training_controller.simulate(
+        viewer_id, copy.deepcopy(start_info), progress_callback=progress)
+    completed_at = time.time()
+    full_state = state_store.get_state(viewer_id) or {}
+    run = full_state.get(IDLE_RUN_KEY) or {}
+    target_ready_at = float(run.get("ready_at") or completed_at)
+    run.update({
+        "simulation_active": False,
+        "simulation_complete": True,
+        "simulation_failed": False,
+        "simulation_error": None,
+        "simulation_result": copy.deepcopy(simulation_result),
+        "simulation_completed_at": completed_at,
+        "ready_at": max(target_ready_at, completed_at),
+    })
+    # Freeze the account delta at completion; subsequent mail/shop
+    # actions while a completed run waits for collection are not part
+    # of its reward summary. This is display-only, not another grant.
+    career = full_state.get(single_mode_team.STATE_KEY) or {}
+    ci = (career.get("data") or {}).get("chara_info") or {}
+    start_ci = run.get("start_chara_info") or {}
+    if ci:
+        fan_gain = max(0, int(ci.get("fans") or 0) - int(start_ci.get("fans") or 0))
+        run["account_reward_summary"] = _account_reward_summary(
+            full_state, run.get("account_reward_snapshot") or {}, fan_gain)
+    full_state[IDLE_RUN_KEY] = run
+    state_store.save_state(viewer_id, full_state)
+    log.info("idle_single_mode: Career simulation completed for viewer %s "
+             "(scenario=%s, actions=%s, turn=%s)",
+             viewer_id, (run.get("start_chara") or {}).get("scenario_id", "from-career"),
+             simulation_result.get("actions"), simulation_result.get("turn"))
 
-        completed_at = time.time()
-        full_state = state_store.get_state(viewer_id) or {}
-        run = full_state.get(IDLE_RUN_KEY) or {}
-        target_ready_at = float(run.get("ready_at") or completed_at)
-        run.update({
-            "simulation_active": False,
-            "simulation_complete": True,
-            "simulation_failed": False,
-            "simulation_error": None,
-            "simulation_result": copy.deepcopy(simulation_result),
-            "simulation_completed_at": completed_at,
-            "ready_at": max(target_ready_at, completed_at),
-        })
-        full_state[IDLE_RUN_KEY] = run
-        state_store.save_state(viewer_id, full_state)
-        log.info("idle_single_mode: Career simulation completed for viewer %s "
-                 "(scenario=%s, actions=%s, turn=%s)",
-                 viewer_id, (run.get("start_chara") or {}).get("scenario_id", "from-career"),
-                 simulation_result.get("actions"), simulation_result.get("turn"))
 
 
 @registry.endpoint("idle_single_mode/start")
 def handle_start(payload: dict) -> dict:
-    """Return the cinematic timer immediately and simulate the run in background.
+    """Atomically persist the initial Career, TP charge and queue record."""
+    viewer_id = payload["viewer_id"]
+    with accounts.viewer_lock(viewer_id):
+        baseline = state_store.snapshot_rows(viewer_id)
+        with state_store.isolated(viewer_id, baseline) as staged:
+            response = _prepare_start(payload)
+        if response.get("data_headers", {}).get("result_code") != 1:
+            return response
+        if state_store.commit_rows(viewer_id, baseline, staged):
+            return _refuse()
+        run = state_store.load_lazy_key(viewer_id, IDLE_RUN_KEY) or {}
+        if idle_jobs.active(run) and run.get("job_id"):
+            idle_jobs.submit(viewer_id, run["job_id"])
+        return response
 
-    Duplicate /start requests reuse the persisted run and never charge TP or
-    launch a second simulation. The worker takes the same per-viewer lock as
-    dispatch, preventing concurrent requests from observing partial Career state.
-    """
+
+def _prepare_start(payload):
     viewer_id = payload["viewer_id"]
     common = payload.get("single_mode_start_request_common") or {}
     start_chara = common.get("start_chara") or {}
@@ -323,7 +347,11 @@ def handle_start(payload: dict) -> dict:
                  viewer_id, bool(existing_run.get("simulation_complete")))
         return _progress_response(viewer_id, existing_run)
 
-    single_mode_team.handle_start({"viewer_id": viewer_id, "start_chara": start_chara})
+    if not idle_jobs.can_accept():
+        return _refuse()
+    started = single_mode_team.handle_start({"viewer_id": viewer_id, "start_chara": start_chara})
+    if isinstance(started, dict) and (started.get("data_headers") or {}).get("result_code", 1) != 1:
+        return started
     full_state = state_store.get_state(viewer_id) or {}
     career = full_state.get(single_mode_team.STATE_KEY)
     if not isinstance(career, dict):
@@ -336,7 +364,15 @@ def handle_start(payload: dict) -> dict:
     start_time = _time_str(started_at)
     ready_at = started_at + _idle_ready_seconds()
     end_time = _time_str(ready_at)
+    pack = custom_support.CURRENT_PACK.get()
+    base = master_data.MASTER_MDB_PATH.stat() if not pack else None
     full_state[IDLE_RUN_KEY] = {
+        "job_id": uuid4().hex,
+        "job_viewer": str(viewer_id),
+        "job_region": region.CURRENT_REGION.get(),
+        "master_pack": pack,
+        "base_master": [base.st_size, base.st_mtime_ns] if base else None,
+        "queued_at": started_at,
         "simulation_active": True,
         "simulation_complete": False,
         "simulation_failed": False,
@@ -357,26 +393,10 @@ def handle_start(payload: dict) -> dict:
             _DEFAULT_START_INFO["training_policy_param_rate_set_id"]),
         "priority_skill_array": copy.deepcopy(start_info.get("priority_skill_array") or []),
     }
-    state_store.save_state(viewer_id, full_state)
-
-    worker = Thread(target=_run_simulation_worker,
-                    args=(viewer_id, copy.deepcopy(start_info)),
-                    name=f"independent-training-{viewer_id}", daemon=True)
-    try:
-        worker.start()
-    except Exception:
-        log.exception("idle_single_mode: could not start simulation worker for viewer %s",
-                      viewer_id)
-        failed_state = state_store.get_state(viewer_id) or {}
-        failed_state.pop(IDLE_RUN_KEY, None)
-        state_store.save_state(viewer_id, failed_state)
-        single_mode_team.clear_active_career(viewer_id)
+    if not stamina.spend_career_tp(viewer_id, full_state, start_chara, common.get("use_tp")):
         return _refuse()
-
-    # The worker cannot enter until this request releases dispatch's viewer lock.
-    # Commit the TP cost before any Career action can execute.
-    full_state = state_store.get_state(viewer_id) or {}
-    stamina.spend_career_tp(viewer_id, full_state, start_chara, common.get("use_tp"))
+    if pack:
+        full_state["_custom_support_pack"] = pack
     tp_state = stamina.TP.read(full_state)
     state_store.save_state(viewer_id, full_state)
 
@@ -396,6 +416,37 @@ def handle_start(payload: dict) -> dict:
         "story_event_chara_bonus_list": [],
         "add_trained_chara_array": [],
     })
+
+
+def _idle_race_history(history: list) -> list:
+    """Idle progress entries wrap the ordinary Career race record.
+
+    The shipped official JP idle/end schema confirms the nested
+    race_history, race_reward_info and lose_tips_id fields (unlike
+    single_mode/load). The result card uses the actual committed reward
+    when recorded by the simulator; old saved runs have no detailed card,
+    so leave unknown reward fields empty rather than rerolling drops.
+    """
+    result = []
+    for row in history:
+        if not isinstance(row, dict):
+            continue
+        wire = {key: int(row.get(key) or 0)
+                for key in single_mode_team._WIRE_RACE_HISTORY_FIELDS}
+        actual = row.get("idle_race_reward_info") or {}
+        # Explicit wire fields only: no private facts, no rerolled rewards.
+        info = {
+            "result_rank": wire["result_rank"],
+            "result_time": int(actual.get("result_time") or 0),
+            "gained_fans": int(actual.get("gained_fans") or 0),
+        }
+        for key in ("race_reward", "race_reward_bonus", "race_reward_limit",
+                    "race_reward_plus_bonus", "race_reward_bonus_win",
+                    "campaign_id_array", "subscription_effect_id_array"):
+            info[key] = copy.deepcopy(actual.get(key) or [])
+        result.append({"race_history": wire, "race_reward_info": info,
+                       "lose_tips_id": int(row.get("idle_lose_tips_id") or 0)})
+    return result
 
 
 def _build_result(viewer_id) -> dict | None:
@@ -447,7 +498,11 @@ def _build_result(viewer_id) -> dict | None:
                     "proper_running_style_sashi", "proper_running_style_oikomi",
                     "proper_ground_turf", "proper_ground_dirt"):
             block[key] = int(ci.get(key) or 0) - int(start_ci.get(key) or 0)
-        block["skill_point"] = signed("skill_point")
+        # Only the five basic stats are signed-value STRUCTS; skill_point
+        # is a signed integer (the shipped idle/end schema has t=int).
+        # A two-field map starts with 0x82, precisely the reported
+        # code:130 format:fixmap deserialization error.
+        block["skill_point"] = int(ci.get("skill_point") or 0) - int(start_ci.get("skill_point") or 0)
         block["skill_tips_array"] = tips
         return block
 
@@ -455,7 +510,7 @@ def _build_result(viewer_id) -> dict | None:
     gained_skills = sorted({int(x.get("skill_id") or 0) for x in ci.get("skill_array") or []}
                            - before_skills)
     career_history = career["data"].get("race_history") or []
-    history = single_mode_team._wire_race_history(career_history)
+    history = _idle_race_history(career_history)
     try:
         win_saddles = single_mode_team.trained_chara._win_saddles_from_results(career_history)
     except Exception:
@@ -473,7 +528,7 @@ def _build_result(viewer_id) -> dict | None:
         "proper_running_style_nige": 0, "proper_running_style_senko": 0,
         "proper_running_style_sashi": 0, "proper_running_style_oikomi": 0,
         "proper_ground_turf": 0, "proper_ground_dirt": 0,
-        "skill_point": dict(zero), "skill_tips_array": [],
+        "skill_point": 0, "skill_tips_array": [],
     }
 
     return {
@@ -498,7 +553,7 @@ def _build_result(viewer_id) -> dict | None:
             "race_scenario": None,
             "add_trophy_info": None,
             "trophy_reward_info": None,
-            "prev_chara_grade": start_ci.get("chara_grade"),
+            "prev_chara_grade": career["data"].get("prev_chara_grade"),
             "race_add_reward_info": [],
             "reserved_race_info": None,
             "mission_list": [],
@@ -509,8 +564,9 @@ def _build_result(viewer_id) -> dict | None:
             "race_random_program_array": [],
             "race_reward_limit_more_list": [],
             "skill_filter_setting_array": [],
-            "reward_summary_info": _account_reward_summary(
-                full_state, run.get("account_reward_snapshot") or {}, fan_gain),
+            "reward_summary_info": (copy.deepcopy(run["account_reward_summary"])
+                if isinstance(run.get("account_reward_summary"), dict)
+                else _account_reward_summary(full_state, run.get("account_reward_snapshot") or {}, fan_gain)),
             "is_umaplan": False,
         },
     }
@@ -560,7 +616,7 @@ def _log_result_shape(viewer_id, result: dict, endpoint: str) -> None:
     end = result.get("end_info") or {}
     ci = end.get("chara_info") or {}
     rewards = end.get("reward_summary_info") or {}
-    log.info("idle_single_mode: %s response built viewer=%s progress_fields=%s "
+    log.debug("idle_single_mode: %s response built viewer=%s progress_fields=%s "
              "end_fields=%s chara_state=%s turn=%s race_history=%s reward_fields=%s",
              endpoint, viewer_id, sorted(progress), sorted(end), ci.get("state"),
              ci.get("turn"), len(progress.get("race_history_array") or []),

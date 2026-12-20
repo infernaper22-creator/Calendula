@@ -73,6 +73,54 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, body, "image/png") if body else self._send(404)
             except (ValueError, WorkerError):
                 return self._send(404)
+        if path == "/transfer-art/tf.png":
+            # Shared artwork for every Transfer Event tile. Keep this route
+            # fixed to one known file; never accept a user-controlled path.
+            art_file = (Path(__file__).resolve().parent / "cache" / "icons" / "transfer" / "tf.png").resolve()
+            art_root = (Path(__file__).resolve().parent / "cache" / "icons" / "transfer").resolve()
+            if art_file.parent != art_root or not art_file.is_file():
+                return self._send(404, b"no transfer art", "text/plain", "no-store")
+            return self._send(200, art_file.read_bytes(), "image/png", "max-age=604800")
+        
+        if path == "/outing/outing.jpg":
+            art_root = (Path(__file__).resolve().parent/ "cache" / "icons" / "outing").resolve()
+            art_file = (art_root / "outing.jpg").resolve()
+            if art_file.parent != art_root or not art_file.is_file():
+                return self._send(404, b"no outing art", "text/plain", "no-store")
+            return self._send(200, art_file.read_bytes(), "image/jpeg", "max-age=604800")
+        if path == "/limitedshop/limited.png":
+            art_root = (Path(__file__).resolve().parent/ "cache" / "icons" / "limitedshop").resolve()
+            art_file = (art_root / "limited.png").resolve()
+            if art_file.parent != art_root or not art_file.is_file():
+                return self._send(404, b"no shop art", "text/plain", "no-store")
+            return self._send(200, art_file.read_bytes(), "image/png", "max-age=604800")
+        if path.startswith("/campaign"):
+            name = path.removeprefix("/campaign").lstrip("/")
+
+            allowed = {
+                "borrows_off.png", "halved_tp.png", "increased_bond.png",
+                "increased_daily_tickets.png", "increased_rewards.png",
+            }
+
+            art_root = (
+                Path(__file__).resolve().parent
+                / "cache" / "icons" / "campaign"
+            ).resolve()
+
+            art_file = (art_root / name).resolve()
+
+            if name not in allowed:
+                return self._send(404, b"filename not allowed", "text/plain", "no-store")
+
+            if art_file.parent != art_root or not art_file.is_file():
+                return self._send(404, b"file not found", "text/plain", "no-store")
+
+            return self._send(
+                200,
+                art_file.read_bytes(),
+                "image/png",
+                "max-age=604800"
+            )
         if path.startswith("/banner-art/"):
             # Local GameTora banner artwork imported manually by
             # tools/import_gacha_banner_art.py. Restrict IDs and paths so this
@@ -81,7 +129,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) != 2 or not parts[1].isdigit():
                 return self._send(404, b"no banner art", "text/plain")
             banner_id = int(parts[1])
-            if not (30000 <= banner_id <= 39999 or 50000 <= banner_id <= 59999):
+            if not (10000 <= banner_id <= 19999 or 20000 <= banner_id <= 29999 or 30000 <= banner_id <= 39999 or 50000 <= banner_id <= 59999):
                 return self._send(404, b"no banner art", "text/plain")
             art_root = (Path(__file__).resolve().parent / "cache" / "icons" / "banner").resolve()
             art_file = (art_root / f"{banner_id}.png").resolve()

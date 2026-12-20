@@ -30,6 +30,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from contextlib import contextmanager
 
 from . import region
 
@@ -47,41 +48,56 @@ def _db_path() -> Path:
 
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(_db_path())
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS accounts (
-            viewer_id  TEXT PRIMARY KEY,
-            auth_key   TEXT,
-            sid        TEXT,
-            created_at INTEGER,
-            last_seen  INTEGER,
-            note       TEXT
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS accounts (
+                viewer_id  TEXT PRIMARY KEY,
+                auth_key   TEXT,
+                sid        TEXT,
+                created_at INTEGER,
+                last_seen  INTEGER,
+                note       TEXT
+            )
+            """
         )
-        """
-    )
-    # transition_password: the real game's "data link" system (real capture
-    # 2026-08-18, captures/20260818_074808 + .../20260818_081331) -- a
-    # player calls account/publish_transition_code with a password of their
-    # choice, then account/get_by_transition_code (preview) or .../chain_by_
-    # transition_code (commit) FROM ANY OTHER ACCOUNT, giving {password,
-    # input_viewer_id} where input_viewer_id is that FIRST account's own
-    # viewer_id (the "code" IS the trainer id -- no separate code is ever
-    # generated or returned). Migration-safe add for accounts.sqlite3 files
-    # that predate this column.
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(accounts)")}
-    if "transition_password" not in cols:
-        conn.execute("ALTER TABLE accounts ADD COLUMN transition_password TEXT")
-    # pending_deletion_at: unix timestamp the account/deletion_request grace
-    # period ends at, NULL when no deletion is pending. Migration-safe add,
-    # same pattern as transition_password above.
-    if "pending_deletion_at" not in cols:
-        conn.execute("ALTER TABLE accounts ADD COLUMN pending_deletion_at INTEGER")
-    # udid: the device id the account was minted for, hex. Only JP needs it --
-    # its session crypto keys every in-session reply on udid + auth_key, so a
-    # forgotten udid is a client whose requests can no longer be opened.
-    if "udid" not in cols:
-        conn.execute("ALTER TABLE accounts ADD COLUMN udid TEXT")
+        # transition_password: the real game's "data link" system (real capture
+        # 2026-08-18, captures/20260818_074808 + .../20260818_081331) -- a
+        # player calls account/publish_transition_code with a password of their
+        # choice, then account/get_by_transition_code (preview) or .../chain_by_
+        # transition_code (commit) FROM ANY OTHER ACCOUNT, giving {password,
+        # input_viewer_id} where input_viewer_id is that FIRST account's own
+        # viewer_id (the "code" IS the trainer id -- no separate code is ever
+        # generated or returned). Migration-safe add for accounts.sqlite3 files
+        # that predate this column.
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(accounts)")}
+        if "transition_password" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN transition_password TEXT")
+        # pending_deletion_at: unix timestamp the account/deletion_request grace
+        # period ends at, NULL when no deletion is pending. Migration-safe add,
+        # same pattern as transition_password above.
+        if "pending_deletion_at" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN pending_deletion_at INTEGER")
+        # udid: the device id the account was minted for, hex. Only JP needs it --
+        # its session crypto keys every in-session reply on udid + auth_key, so a
+        # forgotten udid is a client whose requests can no longer be opened.
+        if "udid" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN udid TEXT")
+    except BaseException:
+        conn.close()
+        raise
     return conn
+
+
+@contextmanager
+def _transaction():
+    """Commit/rollback like Connection.__exit__, then close the owned handle."""
+    conn = _connect()
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def viewer_lock(viewer_id) -> threading.RLock:
@@ -102,7 +118,7 @@ def record_signup(viewer_id, auth_key: str, udid: str | None = None) -> None:
     """Persist what tool/signup minted. Before this, signup handed out
     credentials and forgot them -- there was nothing to validate against."""
     now = int(time.time())
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         conn.execute(
             "INSERT INTO accounts (viewer_id, auth_key, udid, created_at, last_seen)"
             " VALUES (?,?,?,?,?) ON CONFLICT(viewer_id) DO UPDATE SET"
@@ -115,7 +131,7 @@ def touch(viewer_id, sid: str | None = None) -> None:
     """Upsert last_seen (and the active sid). Existing accounts that predate
     this table are grandfathered in on first sight."""
     now = int(time.time())
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         conn.execute(
             "INSERT INTO accounts (viewer_id, sid, created_at, last_seen)"
             " VALUES (?,?,?,?) ON CONFLICT(viewer_id) DO UPDATE SET"
@@ -125,7 +141,7 @@ def touch(viewer_id, sid: str | None = None) -> None:
 
 
 def get_account(viewer_id) -> dict | None:
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         row = conn.execute(
             "SELECT viewer_id, auth_key, sid, created_at, last_seen, transition_password,"
             " pending_deletion_at, udid FROM accounts WHERE viewer_id=?",
@@ -138,7 +154,7 @@ def get_account(viewer_id) -> dict | None:
 
 def viewer_for_udid(udid: str) -> str | None:
     """The account minted for this device, newest first."""
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         row = conn.execute(
             "SELECT viewer_id FROM accounts WHERE udid=? ORDER BY created_at DESC",
             (udid,)).fetchone()
@@ -159,7 +175,7 @@ def request_deletion(viewer_id) -> int:
     the transition_password setters above."""
     now = int(time.time())
     deletion_at = now + DELETION_GRACE_PERIOD_SECONDS
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         conn.execute(
             "INSERT INTO accounts (viewer_id, pending_deletion_at, created_at, last_seen)"
             " VALUES (?,?,?,?) ON CONFLICT(viewer_id) DO UPDATE SET"
@@ -173,7 +189,7 @@ def cancel_deletion(viewer_id) -> None:
     """account/deletion_cancel: clear a pending deletion. No-op (not an
     error) if none was pending -- matches the real game accepting a cancel
     tap even if the countdown already lapsed client-side."""
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         conn.execute(
             "UPDATE accounts SET pending_deletion_at=NULL WHERE viewer_id=?",
             (str(viewer_id),))
@@ -199,8 +215,12 @@ def delete_account(viewer_id) -> None:
     the caller is responsible for also clearing state.py's viewer_state row
     (state.delete_state) since that's a separate store this module doesn't
     own."""
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         conn.execute("DELETE FROM accounts WHERE viewer_id=?", (str(viewer_id),))
+    from . import player_profiles, profile_sessions
+    player_profiles.remove_links(viewer_id)
+    player_profiles.mark_deleted(viewer_id)
+    profile_sessions.revoke(viewer_id)
 
 
 _PBKDF2_ITERATIONS = 200_000
@@ -247,7 +267,7 @@ def reset_transition_password(viewer_id) -> None:
     for account_link's transition-code login, for a player who forgot theirs
     (or never set one). Upserts a bare row too, same as set_transition_password."""
     now = int(time.time())
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         conn.execute(
             "INSERT INTO accounts (viewer_id, transition_password, created_at, last_seen)"
             " VALUES (?,?,?,?) ON CONFLICT(viewer_id) DO UPDATE SET"
@@ -275,7 +295,7 @@ def set_transition_password(viewer_id, password: str) -> None:
     still publish one. Stored hashed (see _hash_password) -- never plaintext."""
     now = int(time.time())
     hashed = _hash_password(password)
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         conn.execute(
             "INSERT INTO accounts (viewer_id, transition_password, created_at, last_seen)"
             " VALUES (?,?,?,?) ON CONFLICT(viewer_id) DO UPDATE SET"
@@ -344,7 +364,7 @@ def check_session(viewer_id, presented_sid: bytes | None, enforce: bool) -> bool
 
 
 def all_accounts() -> list:
-    with _lock, _connect() as conn:
+    with _lock, _transaction() as conn:
         rows = conn.execute(
             "SELECT viewer_id, created_at, last_seen FROM accounts"
             " ORDER BY last_seen DESC").fetchall()

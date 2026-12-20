@@ -57,7 +57,7 @@ from __future__ import annotations
 
 import datetime
 
-from .. import master_data
+from .. import master_data, config, special_events
 from .. import patch
 from .. import state as state_store
 from . import daily_races, presents
@@ -87,14 +87,21 @@ def _parse_mdb_datetime(value) -> int | None:
 
 
 def _active_campaigns(now_ts: int) -> list:
-    rows = master_data.query("SELECT * FROM login_bonus_data")
+    # Always derive from the stock master, not the current request's pinned
+    # revision: toggles must also protect clients with an old or no pack.
+    rows = special_events.login_rows(master_data.get_connection())
+    cfg = config.load()
+    windows = special_events.login_windows(rows, special_events.policy(cfg),
+                                          bool(cfg.get("event_overwrite_all")))
     active = []
     for row in rows:
-        start = _parse_mdb_datetime(row["start_date"])
-        end = _parse_mdb_datetime(row["end_date"])
-        if start and now_ts < start:
+        window = windows[row["id"]]
+        if window is None:
             continue
-        if end and now_ts > end:
+        start, end = map(special_events.parse_date, window)
+        if start is not None and now_ts < start:
+            continue
+        if end is not None and now_ts > end:
             continue
         active.append(row)
     return active

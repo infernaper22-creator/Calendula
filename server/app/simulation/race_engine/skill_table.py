@@ -27,6 +27,7 @@ from the file `ensure_file()` writes (see race_simulator._rs_worker).
 from __future__ import annotations
 
 import json
+import functools
 import logging
 import os
 import threading
@@ -43,7 +44,6 @@ _JSON_PATH = Path(__file__).resolve().parent / "data" / "skill_data.json"
 _CACHE_PATH = Path(os.environ.get("UMA_RACE_SKILL_TABLE")
                    or Path(__file__).resolve().parents[3] / "data" / f"race_skill_table_{region.PROCESS_REGION}.json")
 
-_table: dict | None = None
 _lock = threading.Lock()
 
 
@@ -109,36 +109,40 @@ def build_table() -> dict:
     return table
 
 
+def table_context() -> tuple:
+    from ... import custom_support, master_data
+    return (region.CURRENT_REGION.get(), custom_support.CURRENT_PACK.get(),
+            str(master_data.MASTER_MDB_PATH), str(custom_support.root()))
+
+
+@functools.lru_cache(maxsize=4)
+def _context_table(context: tuple) -> dict:
+    return build_table()
+
+
 def skills() -> dict:
-    global _table
-    if _table is None:
-        with _lock:
-            if _table is None:
-                _table = build_table()
-    return _table
+    with _lock:
+        return _context_table(table_context())
 
 
-def ensure_file() -> Path:
-    """Give Rust exactly the in-memory regional table, including fallback entries.
-
-    A timestamp alone cannot identify the master that produced a cache. Global
-    and JP share a workspace and can run at the same time.
-    """
+def ensure_file(path: Path | None = None) -> Path:
+    """Export the active table; workers use a private path to avoid races."""
+    path = Path(path) if path is not None else _CACHE_PATH
     table = skills()
     encoded = json.dumps(table, separators=(",", ":"))
     with _lock:
         try:
-            fresh = _CACHE_PATH.read_text(encoding="utf-8") == encoded
+            fresh = path.read_text(encoding="utf-8") == encoded
         except OSError:
             fresh = False
         if not fresh:
-            _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=_CACHE_PATH.parent,
-                                             prefix=_CACHE_PATH.name + ".", suffix=".tmp", delete=False) as f:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                             prefix=path.name + ".", suffix=".tmp", delete=False) as f:
                 temporary = Path(f.name)
                 f.write(encoded)
             try:
-                os.replace(temporary, _CACHE_PATH)
+                os.replace(temporary, path)
             finally:
                 temporary.unlink(missing_ok=True)
-    return _CACHE_PATH
+    return path

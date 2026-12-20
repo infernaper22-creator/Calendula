@@ -234,7 +234,7 @@ def handle_race_continue(payload: dict) -> dict:
     else:
         if counts["available_free_continue_num"] <= 0:
             return _refused("legend_race_continue", "no free retry")
-        sp["continue_free_used"] = int(sp.get("continue_free_used") or 0) + 1
+        smt.career_campaigns.consume_free(full_state, sp)
     cd = career["data"]
     if sp.get("end_committed"):
         turn = int(sp.get("turn") or 0)

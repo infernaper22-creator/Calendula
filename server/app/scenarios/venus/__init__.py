@@ -285,22 +285,10 @@ class Venus(Scenario):
         cmd = int(payload.get("command_id") or 0)
         base = formula.SUMMER_TO_BASE.get(cmd, cmd)
         offer = impl.offer_for(st, turn, ctype, cmd)
-        print(
-            "[GM TRAINING REWARD]",
-            "turn=", turn,
-            "ctype=", ctype,
-            "cmd=", cmd,
-            "offer=", offer
-        )
         if ctype == 1:
             if cmd not in formula.SUMMER_TO_BASE and turn not in impl.SUMMER_TURNS:
                 st["points"][str(base)] = int(st["points"].get(str(base), 0)) + impl.POINTS_TRAINING
             if offer:
-                print(
-                    "[GM TRAINING REWARD] awarding",
-                    "sid=", offer[0],
-                    "count=", offer[1]
-                )
                 impl.add_fragment(full_state, *offer)
             partners = impl.preview_partners(st, turn, cmd)
             if impl.wisdom_on(st, turn, M.GODOLPHIN):
@@ -352,7 +340,7 @@ class Venus(Scenario):
         for pos in normal:
             if pos in out:
                 continue
-            chance = smt._skill_hint_chance(by_pos[pos]) * rate / 100
+            chance = smt._skill_hint_chance(by_pos[pos], smt._deck_support_card_levels(chara_info).get(by_pos[pos])) * rate / 100
             if impl.rng_for(full_state, "hint", turn, command_id, pos).random() < chance:
                 out.append(pos)
         return out

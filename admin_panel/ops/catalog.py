@@ -24,6 +24,11 @@ ITEM_GROUPS = [
     ("Currency", {30, 90, 91, 93, 94, 97, 98, 99, 100, 103, 161, 165, 166}),
 ]
 
+chara_dates = {
+    r["id"]: r["start_date"]
+    for r in M.query("SELECT id, start_date FROM chara_data")
+}
+
 
 def item_group(category) -> str:
     return next((g for g, cats in ITEM_GROUPS if category in cats), "Other")
@@ -89,6 +94,7 @@ def uma_catalog() -> dict:
             "talent": [r["talent_speed"], r["talent_stamina"], r["talent_pow"], r["talent_guts"], r["talent_wiz"]],
             "apt": rows.get(top) or [1] * len(APTITUDES),
             "limited": r["limited_chara"],
+            "release_date": chara_dates.get(r["chara_id"]),
         })
     talent = max_talent()
     return {"cards": cards, "aptitudes": list(APTITUDES), "max_talent": talent,

@@ -26,7 +26,7 @@ import copy
 import logging
 import random
 
-from ... import event_engine, master_data, training_formula
+from ... import event_engine, master_data, training_formula, region
 from . import impl as unity_cup
 
 log = logging.getLogger("uma-server")
@@ -545,9 +545,9 @@ def _aptitude_hint(chara_info: dict, rng: random.Random, learned: set):
     """The documented fallback when a card's pool is spent: "a random hint based
     on your trainee's A aptitudes".
 
-    APPROXIMATE -- the trainee's own learnable pool, whites only, is the stand-in
-    for that aptitude-keyed pool. Nothing in master.mdb maps an aptitude to a
-    skill list directly, and no capture pins the real one down."""
+    APPROXIMATE -- Global uses aptitude tags on general white skills; JP
+    retains the previous trainee learnable pool. No capture pins down
+    the exact official fallback list."""
     card_id = int((chara_info or {}).get("card_id") or 0)
     if not card_id:
         return None
@@ -555,7 +555,31 @@ def _aptitude_hint(chara_info: dict, rng: random.Random, learned: set):
         "SELECT s.id FROM available_skill_set a JOIN skill_data s "
         "ON s.id = a.skill_id WHERE a.available_skill_set_id=? AND s.rarity=1",
         (card_id,))
-    pool = [int(r["id"]) for r in rows if int(r["id"]) not in learned]
+    if region.CURRENT_REGION.get() == "global":
+        # Master tags identify style (101-104), distance (201-204) and
+        # surface (501-502). Community describes an A-aptitude fallback;
+        # the exact eligible list is not public. Use general white skills.
+        axes = {
+            101: "proper_running_style_nige", 102: "proper_running_style_senko",
+            103: "proper_running_style_sashi", 104: "proper_running_style_oikomi",
+            201: "proper_distance_short", 202: "proper_distance_mile",
+            203: "proper_distance_middle", 204: "proper_distance_long",
+            501: "proper_ground_turf", 502: "proper_ground_dirt",
+        }
+        eligible = {str(tag) for tag, key in axes.items()
+                    if int(chara_info.get(key) or 0) >= 7}
+        known = {str(tag) for tag in axes}
+        rows = master_data.query(
+            "SELECT id, tag_id FROM skill_data WHERE rarity=1 AND is_general_skill=1 "
+            "AND disable_singlemode=0 ORDER BY id")
+        pool = []
+        for row in rows:
+            sid = int(row["id"])
+            tags = set(str(row["tag_id"]).split("/")) & known
+            if tags and tags <= eligible and sid not in learned and _tip_level(chara_info, sid) < _MAX_TIP_LEVEL:
+                pool.append(sid)
+    else:
+        pool = [int(r["id"]) for r in rows if int(r["id"]) not in learned]
     return pool[rng.randrange(len(pool))] if pool else None
 
 

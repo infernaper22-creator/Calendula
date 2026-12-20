@@ -28,7 +28,19 @@ export const umasWin = {
     async function load() {
       try {
         cat = await loadCatalog();
+        console.table(cat.umas.cards.map(c => ({
+            id: c.id,
+            name: c.name,
+            release_date: c.release_date,
+            release: c.release,
+            date: c.date
+        })));
+        //console.table(cat.umas.cards.map(c => ({id: c.id, name: c.name, title: c.title, chara_id: c.chara_id})));
         const r = await call("umas.owned");
+        /*console.table(r.cards.map(x => ({
+            id: x.id,
+            create_time: x.create_time
+        })));*/
         owned = new Map(r.cards.map((x) => [x.id, x]));
         charas = r.charas; pieces = r.pieces;
       } catch (ex) { grid.innerHTML = empty(esc(ex.message)); return; }
@@ -46,7 +58,7 @@ export const umasWin = {
           <span class="chips">${[["all", "All"], ["owned", "Owned"], ["missing", "Missing"]].map(([v, t]) => chip("own", v, t, f.own === v)).join("")}</span>
           <span class="chips" title="Base rarity">${[1, 2, 3].map((r) => chip("base", r, `${r}★ base`, f.base.includes(r))).join("")}</span>
           <span class="chips" title="Preferred running style">${Object.entries(STYLES).map(([k, t]) => chip("styles", +k, t, f.styles.includes(+k))).join("")}</span>
-          <span class="chips" title="Stat growth bonus">${STATS.map(([k, t], i) => chip("bonus", i, `${t}+`, f.bonus.includes(i))).join("")}</span>
+          <span class="chips" title="Stat growth bonus">${STATS.map(([k, t], i) => chip("bonus", i, t, f.bonus.includes(i))).join("")}</span>
         </div>
         <div class="filters">
           <label>Stars <select data-f="stars">${opts([["", "Any"], ...[1, 2, 3, 4, 5].map((n) => [n, `${n}★`]), ["notmax", "Not max"]], f.stars)}</select></label>
@@ -55,7 +67,7 @@ export const umasWin = {
           <button class="linkish" data-reset>Reset filters</button>
         </div>
         <div class="apt-filter" title="Minimum aptitude">${APT_LABELS.map((l, i) =>
-          `<label>${l}<select data-apt="${i}" class="${f.apt[i] ? "set" : ""}">${gradeOptions(f.apt[i], true)}</select></label>`).join("")}</div>
+          `<label>${l}<select data-apt="${i}" class="${f.apt[i] ? "set" : ""}">${gradeOptions(f.apt[i], true).replace(/<option value="8"[^>]*>.*?<\/option>/, "")}</select></label>`).join("")}</div>
         <div class="count-line" data-count></div>`;
     }
 
@@ -70,7 +82,7 @@ export const umasWin = {
         if (f.base.length && !f.base.includes(c.default_rarity)) return false;
         if (f.styles.length && !f.styles.includes(c.style)) return false;
         if (f.bonus.length && !f.bonus.every((i) => c.talent[i] > 0)) return false;
-        for (let i = 0; i < 10; i++) if (f.apt[i] && c.apt[i] < +f.apt[i]) return false;
+        for (let i = 0; i < 10; i++) if (f.apt[i] && c.apt[i] !== +f.apt[i]) return false;
         if (f.stars && (!o || (f.stars === "notmax" ? o.rarity >= c.max_rarity : o.rarity !== +f.stars))) return false;
         if (f.pot && (!o || (f.pot === "notmax" ? o.talent >= maxT() : o.talent !== +f.pot))) return false;
         if (f.hints) {
@@ -85,9 +97,12 @@ export const umasWin = {
       });
       const aptSum = (c) => c.apt.reduce((a, b) => a + b, 0);
       const by = {
-        new: (a, b) => b.id - a.id, old: (a, b) => a.id - b.id, name: (a, b) => a.name.localeCompare(b.name) || a.id - b.id,
+        new: (a, b) => (b.release_date ?? 0) - (a.release_date ?? 0),
+        old: (a, b) => (a.release_date ?? 0) - (b.release_date ?? 0),
+        name: (a, b) => a.name.localeCompare(b.name) || a.id - b.id,
         stars: (a, b) => (owned.get(b.id)?.rarity ?? 0) - (owned.get(a.id)?.rarity ?? 0) || b.default_rarity - a.default_rarity,
-        pot: (a, b) => (owned.get(b.id)?.talent ?? 0) - (owned.get(a.id)?.talent ?? 0), apt: (a, b) => aptSum(b) - aptSum(a),
+        pot: (a, b) => (owned.get(b.id)?.talent ?? 0) - (owned.get(a.id)?.talent ?? 0),
+        apt: (a, b) => aptSum(b) - aptSum(a),
       }[f.sort];
       return list.sort(by);
     }

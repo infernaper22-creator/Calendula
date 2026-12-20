@@ -123,3 +123,30 @@ def apply(connection, entries):
                 connection.execute("UPDATE mission_data SET start_date=?,end_date=? WHERE id=?",
                     (shift(mission["start_date"]), shift(mission["end_date"]), mission["id"]))
     return entries
+
+
+def active_campaign_rows(effect_type: int, now: int) -> list:
+    """Resolve the panel's misc effects even when a session uses stock master.
+
+    A selection replaces only its corresponding effect; overwrite-all also
+    suppresses unselected panel effects. All non-panel campaigns keep the
+    normal date-based behavior.
+    """
+    from . import config, master_data as M
+    if not M.has_table("campaign_data"):
+        return []
+    rows = M.query("SELECT * FROM campaign_data WHERE effect_type_1=?", (effect_type,))
+    ids = set()
+    for value in config.get("misc_campaign_ids", []) or []:
+        try:
+            ids.add(int(value))
+        except (ValueError, TypeError):
+            continue
+    chosen = [r for r in rows if int(r["campaign_id"]) in ids]
+    if chosen:
+        if config.get("misc_campaign_force", False):
+            return chosen
+        rows = chosen
+    elif effect_type in (1, 2, 3, 4, 5, 7, 9, 11, 12, 13) and (config.get("event_overwrite_all", False) or config.get("misc_campaign_manual", False)):
+        return []
+    return [r for r in rows if int(r["start_time"]) <= now <= int(r["end_time"])]

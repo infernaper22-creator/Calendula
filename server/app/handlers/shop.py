@@ -25,7 +25,7 @@ import copy
 import functools
 import time
 
-from .. import master_data
+from .. import master_data, config, patch, special_events
 from .. import state as state_store
 from . import collection, registry
 from ..result_codes import ResultCode, refuse
@@ -283,6 +283,9 @@ def _empty_summary() -> dict:
 def _buy(full_state: dict, exchange_id: int, count: int, summary: dict) -> bool:
     row = _row(exchange_id)
     if not row or count <= 0:
+        return False
+    if not special_events.can_buy_anniversary(master_data.get_connection(), exchange_id,
+                                               config.load(), patch._servertime()):
         return False
     limits = full_state.setdefault(SHOP_LIMIT_KEY, {})
     bought = limits.get(str(exchange_id), 0) or 0

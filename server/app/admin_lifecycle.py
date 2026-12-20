@@ -1,6 +1,7 @@
 """Run the loopback admin panel for the lifetime of a PS worker."""
 
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -14,13 +15,21 @@ log = logging.getLogger("uma-server")
 
 @asynccontextmanager
 async def lifespan(app):
+    from . import idle_jobs, trials_calibration_scheduler
+    benchmark_task = None
     try:
+        await asyncio.to_thread(idle_jobs.resume)
         async with _admin_panel(app):
+            benchmark_task = asyncio.create_task(trials_calibration_scheduler.monitor())
             yield
     finally:
+        if benchmark_task is not None:
+            benchmark_task.cancel()
+            await asyncio.gather(benchmark_task, return_exceptions=True)
         # Ctrl-C: uvicorn finishes in-flight requests, then lands here. Every
         # save is already committed (state.py is write-through); this folds
         # the WAL back into state.sqlite3 and closes the connections.
+        await asyncio.to_thread(idle_jobs.shutdown)
         state.close()
         log.info("State saved and closed.")
 

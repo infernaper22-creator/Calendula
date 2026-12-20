@@ -19,7 +19,8 @@ import struct
 import threading
 import time
 import zlib
-from contextlib import contextmanager
+from contextlib import contextmanager, closing, ExitStack
+from datetime import datetime
 from pathlib import Path
 
 from . import region
@@ -55,21 +56,25 @@ def _db(write=False):
     if write:
         p.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(str(p) if write else p.as_uri() + "?mode=ro", uri=not write)
-    c.row_factory = sqlite3.Row
-    if write:
-        c.executescript("""
-            CREATE TABLE IF NOT EXISTS cards(id INTEGER PRIMARY KEY, definition TEXT NOT NULL,
-                version INTEGER NOT NULL, retired INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS revisions(digest TEXT PRIMARY KEY, manifest TEXT NOT NULL,
-                created REAL NOT NULL);
-            CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at REAL NOT NULL,
-                action TEXT NOT NULL, card_id INTEGER, detail TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS plugin_status(instance TEXT PRIMARY KEY,
-                viewer TEXT NOT NULL, digest TEXT NOT NULL, expires REAL NOT NULL);
-            CREATE TABLE IF NOT EXISTS capabilities(token_hash TEXT PRIMARY KEY, digest TEXT NOT NULL,
-                instance TEXT NOT NULL, expires REAL NOT NULL, region TEXT NOT NULL, viewer TEXT NOT NULL);
-        """)
+    try:
+        c.row_factory = sqlite3.Row
+        if write:
+            c.executescript("""
+                CREATE TABLE IF NOT EXISTS cards(id INTEGER PRIMARY KEY, definition TEXT NOT NULL,
+                    version INTEGER NOT NULL, retired INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS revisions(digest TEXT PRIMARY KEY, manifest TEXT NOT NULL,
+                    created REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at REAL NOT NULL,
+                    action TEXT NOT NULL, card_id INTEGER, detail TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS plugin_status(instance TEXT PRIMARY KEY,
+                    viewer TEXT NOT NULL, digest TEXT NOT NULL, expires REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS capabilities(token_hash TEXT PRIMARY KEY, digest TEXT NOT NULL,
+                    instance TEXT NOT NULL, expires REAL NOT NULL, region TEXT NOT NULL, viewer TEXT NOT NULL);
+            """)
+    except BaseException:
+        c.close()
+        raise
     return c
 
 
@@ -137,7 +142,8 @@ def _has_server_master_features(m: dict | None) -> bool:
     if not isinstance(m, dict):
         return False
     return any(m.get(k) for k in ("events", "event_schedules", "daily_legend_races",
-                                   "event_window_overrides"))
+                                   "event_window_overrides", "daily_legend_trophy_windows",
+                                   "daily_legend_start_overrides"))
 
 
 def _transport_enabled() -> bool:
@@ -226,11 +232,19 @@ def digest_file(path) -> str:
 
 @contextmanager
 def use_pack(digest: str):
+    # All callers execute this synchronous scope on the owning thread. Keep
+    # one SQLite handle per revision during a request/job, including nested
+    # stock-master lookups, but do not pin old files between requests.
+    depth = getattr(_connections, "scope_depth", 0)
+    _connections.scope_depth = depth + 1
     t = CURRENT_PACK.set(digest)
     try:
         yield
     finally:
         CURRENT_PACK.reset(t)
+        _connections.scope_depth = depth
+        if depth == 0:
+            close_connections()
 
 
 def connection():
@@ -250,19 +264,26 @@ def connection():
             print(f"[PRIVATE MASTER] WARNING: Active master pack missing: {p}")
             return None
         c = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True, check_same_thread=False)
-        c.row_factory = sqlite3.Row
-        if region.PROCESS_REGION == "jp":
-            from . import master_data
-            master_data._overlay_english_text(c)
+        try:
+            c.row_factory = sqlite3.Row
+            if region.PROCESS_REGION == "jp":
+                from . import master_data
+                master_data._overlay_english_text(c)
+        except BaseException:
+            c.close()
+            raise
         pool[key] = c
     return pool[key]
 
 
 def close_connections():
     """Release this thread's private master handles (tests and worker teardown)."""
-    for c in getattr(_connections, "pool", {}).values():
-        c.close()
+    pool = getattr(_connections, "pool", {})
     _connections.pool = {}
+    # ExitStack closes every handle, even if an earlier close raises.
+    with ExitStack() as stack:
+        for c in pool.values():
+            stack.callback(c.close)
 
 
 def template(sid: int) -> dict:
@@ -546,7 +567,7 @@ def _daily_legend_race_rows(connection):
 
     IDs are stable and match handlers/daily_races.py: 20000 + legend_race.id.
     Only event races with an actual race_trophy association are included.
-    The stock 29 daily races are never changed.
+    Native daily IDs and race definitions are never replaced.
     """
     daily_cols = {r[1] for r in connection.execute("PRAGMA table_info(daily_legend_race)")}
     event_cols = {r[1] for r in connection.execute("PRAGMA table_info(legend_race)")}
@@ -575,6 +596,83 @@ def _daily_legend_race_rows(connection):
             continue
         result.append(row)
     return result
+
+
+# Use the same long display horizon as existing permanent Legend trophies.
+# This is a private-master policy, not an official release schedule.
+DAILY_LEGEND_TROPHY_SCHEMA = 2
+_DAILY_LEGEND_TROPHY_END = "2050/01/01 0:00:00"
+
+
+def _daily_legend_trophy_window_ids(connection, additions=()):
+    """Find event Trophy Room rows for the permanent daily catalogue only.
+
+    Native daily races can also retain an expired event display window.
+    Preserve trophy IDs, release dates, order, and all non-daily trophies.
+    """
+    instances = {int(r[0]) for r in connection.execute(
+        "SELECT race_instance_id FROM daily_legend_race")}
+    instances.update(int(r["race_instance_id"]) for r in additions)
+    horizon = datetime.strptime(_DAILY_LEGEND_TROPHY_END, "%Y/%m/%d %H:%M:%S")
+    ids = []
+    for rid, instance, end in connection.execute(
+            "SELECT id, race_instance_id, display_end_date FROM race_trophy "
+            "WHERE event_type=1 ORDER BY id"):
+        if int(instance) not in instances:
+            continue
+        for fmt in ("%Y/%m/%d %H:%M:%S", "%Y/%m/%d"):
+            try:
+                expires = datetime.strptime(end, fmt)
+                break
+            except (TypeError, ValueError):
+                continue
+        else:
+            log.warning("Daily Legend trophy row %s: unknown display_end_date %r; preserved", rid, end)
+            continue
+        if expires < horizon:
+            ids.append(int(rid))
+    return ids
+
+
+def _apply_daily_legend_trophy_windows(connection, ids):
+    """Only alter the display deadline in the generated private master."""
+    connection.executemany(
+        "UPDATE race_trophy SET display_end_date=? WHERE id=? AND event_type=1 "
+        "AND EXISTS (SELECT 1 FROM daily_legend_race d "
+        "WHERE d.race_instance_id=race_trophy.race_instance_id)",
+        [(_DAILY_LEGEND_TROPHY_END, rid) for rid in ids])
+
+
+def _daily_legend_start_overrides(connection, server_now):
+    """Native daily rows may replace previously injected event races.
+
+    Do not let a future permanent-catalogue release hide a trophy for a
+    race already available in the private event-to-daily catalogue. Match
+    by race instance (not by synthetic or official daily ID). The original
+    event's start is the earliest permitted date, including for future
+    events. Leave native rows already available at the server clock alone.
+    """
+    rows = connection.execute(
+        "SELECT d.id,d.race_instance_id,d.start_date,MIN(l.start_date) "
+        "FROM daily_legend_race d JOIN legend_race l "
+        "ON l.race_instance_id=d.race_instance_id "
+        "WHERE d.start_date>? AND l.start_date>0 AND l.start_date<d.start_date "
+        "AND EXISTS (SELECT 1 FROM race_trophy t "
+        "WHERE t.race_instance_id=d.race_instance_id AND t.event_type=1) "
+        "GROUP BY d.id,d.race_instance_id,d.start_date ORDER BY d.id",
+        (int(server_now),)).fetchall()
+    return [{"id": int(r[0]), "race_instance_id": int(r[1]),
+             "previous_start_date": int(r[2]), "start_date": int(r[3])}
+            for r in rows]
+
+
+def _apply_daily_legend_start_overrides(connection, overrides):
+    """Modify only the start date of existing native daily rows in the pack."""
+    connection.executemany(
+        "UPDATE daily_legend_race SET start_date=? "
+        "WHERE id=? AND race_instance_id=? AND start_date=?",
+        [(r["start_date"], r["id"], r["race_instance_id"],
+          r["previous_start_date"]) for r in overrides])
 
 
 def _private_master_event_marker(connection) -> dict | None:
@@ -637,8 +735,8 @@ def validate_event_window_overrides(items, connection=None) -> list[dict]:
     from . import master_data as M
     if items is None:
         items = []
-    if not isinstance(items, list) or len(items) > 40:
-        raise ValueError("Event window overrides must be a list of at most 40 entries")
+    if not isinstance(items, list) or len(items) > 256:
+        raise ValueError("Event window overrides must be a list of at most 256 entries")
     own = connection is None
     c = connection or M.get_connection()
     try:
@@ -649,9 +747,10 @@ def validate_event_window_overrides(items, connection=None) -> list[dict]:
             kind = item.get("kind")
             table, id_col = (("story_event_data", "story_event_id") if kind == "story" else
                              ("transfer_event_data", "transfer_event_id") if kind == "transfer" else
-                             ("campaign_data", "campaign_id") if kind == "outing" else (None, None))
+                             ("campaign_data", "campaign_id") if kind in ("outing", "campaign") else
+                             ("limited_exchange", "id") if kind == "limited" else (None, None))
             if not table:
-                raise ValueError("Event kind must be story, transfer or outing")
+                raise ValueError("Event kind must be story, transfer, limited, outing or campaign")
             try:
                 event_id = int(item.get("id"))
             except (TypeError, ValueError):
@@ -667,9 +766,16 @@ def validate_event_window_overrides(items, connection=None) -> list[dict]:
                 walking = c.execute("SELECT 1 FROM campaign_walking_data WHERE campaign_id=?", (event_id,)).fetchone()
                 if walking is None:
                     raise ValueError(f"Campaign {event_id} is not a Let's Go! Uma Outing campaign")
+            elif kind == "campaign":
+                if int(row["effect_type_1"] or 0) not in (1, 2, 3, 4, 5, 7, 9, 11, 12, 13):
+                    raise ValueError(f"Campaign {event_id} is not a supported miscellaneous event")
+                if not {"start_time", "end_time"}.issubset(set(row.keys())):
+                    raise ValueError(f"Campaign {event_id} has an incompatible date schema")
             else:
                 required_dates = ({"notice_date", "start_date", "middle_date_01", "middle_date_02", "ending_date", "end_date"}
-                                  if kind == "story" else {"pre_start_date", "start_date", "end_date"})
+                                  if kind == "story" else
+                                  {"pre_start_date", "start_date", "end_date"} if kind == "transfer" else
+                                  {"start_date", "end_date"})
                 if not required_dates.issubset(set(row.keys())):
                     missing = sorted(required_dates - set(row.keys()))
                     raise ValueError(f"{kind.title()} event {event_id} has an incompatible date schema; missing {missing}")
@@ -695,17 +801,95 @@ def set_event_window_overrides(items) -> list[dict]:
     return validated
 
 
-def _apply_event_window_overrides(connection, items):
+EVENT_WINDOW_SCHEMA = 7
+
+
+def _apply_event_window_overrides(connection, items, overwrite_all=False, misc_manual=False):
     """Shift event date windows in the private client master copy only."""
     from datetime import date, datetime, time as dt_time, timezone
     validated = validate_event_window_overrides(items, connection)
+    # Disabling dates rather than deleting rows keeps foreign references and
+    # already-owned event progress intact. Panel-managed event families can
+    # be selected; unsupported Champions Meeting is suppressed only by the
+    # global overwrite switch.
+    chosen = {kind: {x["id"] for x in validated if x["kind"] == kind}
+              for kind in ("story", "transfer", "limited", "outing", "campaign")}
+    tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def expire(table, ids, key, date_cols, where="1=1", params=()):
+        if table not in tables:
+            return
+        cols = {r[1] for r in connection.execute(f'PRAGMA table_info("{table}")')}
+        if key not in cols:
+            return
+        dates = [col for col in date_cols if col in cols]
+        if not dates:
+            return
+        clause = f'({where})'
+        if ids:
+            clause += f' AND "{key}" NOT IN ({",".join("?" for _ in ids)})'
+        # A nonzero, long-expired timestamp avoids relying on the client's
+        # interpretation of zero as an unset/unrestricted date.
+        assignments = ",".join(f'"{col}"={2 if col in ("end_date","end_time","interval_end_time") else 1}' for col in dates)
+        connection.execute(f'UPDATE "{table}" SET {assignments} WHERE {clause}',
+                           (*params, *sorted(ids)))
+
+    if overwrite_all:
+        # Champions Meeting is not an implemented selectable panel event.
+        # The client gates its icon/rounds from BOTH schedule tables; expire
+        # all notice, main, round and interval windows in the private master.
+        # Keep ids and every reward/race definition for existing references.
+        expire("champions_schedule", set(), "id",
+               ("notice_date", "start_date", "end_date"))
+        expire("champions_round_schedule", set(), "champions_id",
+               ("start_date", "end_date", "interval_start_time", "interval_end_time"))
+        # Time-limited free character-story campaigns, not the permanent
+        # chara_story_data catalog or the account's story_state.
+        if "campaign_chara_story_schedule" in tables:
+            expire("campaign_data", set(), "campaign_id",
+                   ("start_time", "end_time"),
+                   "campaign_id IN (SELECT DISTINCT campaign_id FROM campaign_chara_story_schedule)")
+
+
+    for kind, table, key, dates in (
+        ("story", "story_event_data", "story_event_id", ("notice_date","start_date","middle_date_01","middle_date_02","ending_date","end_date")),
+        ("transfer", "transfer_event_data", "transfer_event_id", ("pre_start_date","start_date","end_date")),
+        ("limited", "limited_exchange", "id", ("start_date","end_date")),
+    ):
+        if overwrite_all or chosen[kind]:
+            expire(table, chosen[kind], key, dates)
+            if kind == "story":
+                for related in tables:
+                    if related.startswith("story_event_") and related != table:
+                        expire(related, chosen[kind], key, ("start_date","end_date"))
+            elif kind == "transfer":
+                expire("transfer_event_detail", chosen[kind], key, ("start_date","end_date"))
+            elif kind == "limited" and not chosen["limited"] and "item_exchange_top" in tables:
+                connection.execute("UPDATE item_exchange_top SET start_date=1,end_date=2 "
+                                   "WHERE id IN (SELECT item_exchange_top_id FROM limited_exchange)")
+
+    if "campaign_data" in tables:
+        if "campaign_walking_data" in tables and (overwrite_all or chosen["outing"]):
+            expire("campaign_data", chosen["outing"], "campaign_id", ("start_time","end_time"),
+                   "campaign_id IN (SELECT campaign_id FROM campaign_walking_data)")
+        # Only the five effects offered by the panel, not unrelated campaigns.
+        effects = {1, 2, 3, 4, 5, 7, 9, 11, 12, 13}
+        if not (overwrite_all or misc_manual):
+            effects = {int(r[0]) for eid in chosen["campaign"] for r in connection.execute(
+                "SELECT effect_type_1 FROM campaign_data WHERE campaign_id=?", (eid,))}
+        if effects:
+            expire("campaign_data", chosen["campaign"] | chosen["outing"], "campaign_id",
+                   ("start_time","end_time"),
+                   f'effect_type_1 IN ({",".join("?" for _ in effects)})', tuple(sorted(effects)))
+
     for item in validated:
         kind, event_id = item["kind"], item["id"]
         table, id_col = (("story_event_data", "story_event_id") if kind == "story" else
                          ("transfer_event_data", "transfer_event_id") if kind == "transfer" else
-                         ("campaign_data", "campaign_id"))
+                         ("campaign_data", "campaign_id") if kind in ("outing", "campaign") else
+                         ("limited_exchange", "id"))
         row = connection.execute(f'SELECT * FROM "{table}" WHERE "{id_col}"=?', (event_id,)).fetchone()
-        old_start = int(row["start_date"] if kind != "outing" else row["start_time"])
+        old_start = int(row["start_time"] if kind in ("outing", "campaign") else row["start_date"])
         new_start = _date_epoch(item["start_date"], "Start date")
         new_end = _date_epoch(item["end_date"], "End date", True)
         delta = new_start - old_start
@@ -726,11 +910,68 @@ def _apply_event_window_overrides(connection, items):
         elif kind == "transfer":
             updates = {"pre_start_date": shifted_marker(row["pre_start_date"]),
                        "start_date": new_start, "end_date": new_end}
-        else:
+        elif kind in ("outing", "campaign"):
             updates = {"start_time": new_start, "end_time": new_end}
+        else:
+            updates = {"start_date": new_start, "end_date": new_end}
         assignments = ",".join(f'"{col}"=?' for col in updates)
         connection.execute(f'UPDATE "{table}" SET {assignments} WHERE "{id_col}"=?',
                            (*updates.values(), event_id))
+
+        # The client also reads the event's dependent rows. Keep their date
+        # gates aligned with the selected event in the private master copy.
+        if kind == "story":
+            tables = [r[0] for r in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")]
+            for related in tables:
+                if related == table or not related.startswith("story_event_"):
+                    continue
+                cols = {r[1] for r in connection.execute(f'PRAGMA table_info("{related}")')}
+                date_cols = [col for col in ("start_date", "end_date") if col in cols]
+                if "story_event_id" not in cols or "id" not in cols or not date_cols:
+                    continue
+                rows = connection.execute(
+                    f'SELECT id,{",".join(chr(34)+c+chr(34) for c in date_cols)} '
+                    f'FROM "{related}" WHERE story_event_id=?', (event_id,)).fetchall()
+                for related_row in rows:
+                    vals = [shifted_marker(related_row[col]) for col in date_cols]
+                    connection.execute(
+                        f'UPDATE "{related}" SET ' +
+                        ",".join(f'"{col}"=?' for col in date_cols) + ' WHERE id=?',
+                        (*vals, related_row["id"]))
+        elif kind == "transfer":
+            cols = {r[1] for r in connection.execute('PRAGMA table_info("transfer_event_detail")')}
+            date_cols = [col for col in ("start_date", "end_date") if col in cols]
+            key_col = "transfer_detail_id" if "transfer_detail_id" in cols else "id"
+            if date_cols and key_col in cols:
+                rows = connection.execute(
+                    f'SELECT "{key_col}",{",".join(chr(34)+c+chr(34) for c in date_cols)} '
+                    'FROM transfer_event_detail WHERE transfer_event_id=?', (event_id,)).fetchall()
+                for related_row in rows:
+                    vals = [shifted_marker(related_row[col]) for col in date_cols]
+                    connection.execute(
+                        'UPDATE transfer_event_detail SET ' +
+                        ",".join(f'"{col}"=?' for col in date_cols) + f' WHERE "{key_col}"=?',
+                        (*vals, related_row[key_col]))
+        elif kind == "limited":
+            top_id = int(row["item_exchange_top_id"])
+            connection.execute(
+                "UPDATE item_exchange_top SET start_date=?,end_date=? WHERE id=?",
+                (new_start, new_end, top_id))
+            # All Global limited campaigns share top_id 9000. The reward
+            # pool, not this shared top id, identifies the selected goods.
+            first_group = (10 + int(row["odds_id"]) - 1000) * 10 + 1
+            last_group = first_group + int(row["item_lineup_value"]) - 1
+            connection.execute(
+                "UPDATE item_exchange SET start_date=1,end_date=2 "
+                "WHERE item_exchange_top_id=? AND id NOT IN "
+                "(SELECT item_exchange_id FROM limited_exchange_reward WHERE group_id BETWEEN ? AND ?)",
+                (top_id, first_group, last_group))
+            connection.execute(
+                "UPDATE item_exchange SET start_date=?,end_date=? "
+                "WHERE item_exchange_top_id=? AND id IN "
+                "(SELECT item_exchange_id FROM limited_exchange_reward WHERE group_id BETWEEN ? AND ?)",
+                (new_start, new_end, top_id, first_group, last_group))
 
 
 def _compatible_entries(items, validator, label):
@@ -748,9 +989,9 @@ def _compatible_entries(items, validator, label):
     return valid
 
 
-def publish(rebase: bool = False) -> dict:
-    from . import master_data as M
-    from . import event_schedule
+def publish(rebase: bool = False, allow_empty: bool = False) -> dict:
+    from . import config, master_data as M
+    from . import event_schedule, special_events
     with _lock:
         s = status()
         drafts = []
@@ -779,6 +1020,23 @@ def publish(rebase: bool = False) -> dict:
             log.warning("master rebase: additional daily Legend Races unavailable: %s", exc)
             daily_race_rows = []
 
+        try:
+            trophy_windows = _daily_legend_trophy_window_ids(M.get_connection(), daily_race_rows)
+        except Exception as exc:
+            if not rebase:
+                raise
+            log.warning("master rebase: Daily Legend trophy windows unavailable: %s", exc)
+            trophy_windows = []
+
+        try:
+            from . import patch
+            daily_starts = _daily_legend_start_overrides(M.get_connection(), patch._servertime())
+        except Exception as exc:
+            if not rebase:
+                raise
+            log.warning("master rebase: Daily Legend start overrides unavailable: %s", exc)
+            daily_starts = []
+
         saved_windows = _event_window_overrides()
         if rebase:
             event_windows = _compatible_entries(saved_windows,
@@ -790,8 +1048,12 @@ def publish(rebase: bool = False) -> dict:
                         "race_instance_id": int(r["race_instance_id"]),
                         "boss_npc_id": int(r["legend_race_boss_npc_id"])}
                        for r in daily_race_rows]
-        if not drafts and not events and not daily_races and not event_windows:
-            if not rebase:
+        overwrite_all = bool(config.get("event_overwrite_all", False))
+        misc_manual = bool(config.get("misc_campaign_manual", False))
+        special = special_events.policy(config.load())
+        special_enabled = special_events.configured(special)
+        if not drafts and not events and not daily_races and not trophy_windows and not daily_starts and not event_windows and not overwrite_all and not misc_manual and not special_enabled:
+            if not (rebase or allow_empty):
                 raise ValueError("There are no custom cards, event schedules, daily Legend Races, or event date overrides to publish")
             # No compatible private feature remains. Deactivate the stale pack;
             # keep all drafts/settings and historical revisions for recovery.
@@ -808,7 +1070,7 @@ def publish(rebase: bool = False) -> dict:
         # marker. Actual server schedule rows stay separately in
         # `event_schedules` and are the only rows passed to event_schedule.apply.
         plugin_events = list(events)
-        if (daily_races or event_windows) and not plugin_events:
+        if (daily_races or trophy_windows or daily_starts or event_windows or overwrite_all or misc_manual or special_enabled) and not plugin_events:
             marker = _private_master_event_marker(M.get_connection())
             if marker is None:
                 raise ValueError("The current master has no expired Training Challenge/Story row for the protocol-1 private-master marker; update the Hachimi plugin before publishing event-only packs")
@@ -816,7 +1078,10 @@ def publish(rebase: bool = False) -> dict:
         encoded = json.dumps({"protocol": PROTOCOL, "region": region.CURRENT_REGION.get(),
                               "base_sha256": base, "cards": drafts, "events": plugin_events,
                               "event_schedules": events, "daily_legend_races": daily_races,
-                              "event_window_overrides": event_windows}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                              "daily_legend_trophy_windows": trophy_windows, "daily_legend_trophy_schema": DAILY_LEGEND_TROPHY_SCHEMA,
+                              "daily_legend_start_overrides": daily_starts,
+                              "event_window_overrides": event_windows, "event_window_schema": EVENT_WINDOW_SCHEMA,
+                              "event_overwrite_all": overwrite_all, "misc_campaign_manual":misc_manual, "special_events": special}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         directory = root() / "packs" / digest
         directory.mkdir(parents=True, exist_ok=True)
@@ -824,18 +1089,20 @@ def publish(rebase: bool = False) -> dict:
         tmp = directory / "master.pending"
         if not path.exists():
             tmp.unlink(missing_ok=True)
-            src = sqlite3.connect(Path(M.MASTER_MDB_PATH).as_uri() + "?mode=ro", uri=True)
-            dst = sqlite3.connect(tmp)
-            dst.row_factory = sqlite3.Row
-            try:
+            with closing(sqlite3.connect(Path(M.MASTER_MDB_PATH).as_uri() + "?mode=ro", uri=True)) as src, \
+                 closing(sqlite3.connect(tmp)) as dst:
+                dst.row_factory = sqlite3.Row
                 src.backup(dst)
                 event_schedule.apply(dst, events)
-                _apply_event_window_overrides(dst, event_windows)
+                _apply_event_window_overrides(dst, event_windows, overwrite_all, misc_manual)
+                special_events.apply(dst, special, overwrite_all)
                 # Deliver the same stable IDs emitted by daily_races.py. This
                 # changes only the downloaded private master copy, never the
                 # server's source master or the user's account state.
                 for race_row in daily_race_rows:
                     _insert(dst, "daily_legend_race", race_row)
+                _apply_daily_legend_trophy_windows(dst, trophy_windows)
+                _apply_daily_legend_start_overrides(dst, daily_starts)
                 for d in drafts:
                     row = dict(dst.execute("SELECT * FROM support_card_data WHERE id=?", (d["template"],)).fetchone())
                     if dst.execute("SELECT 1 FROM support_card_data WHERE id=?", (d["id"],)).fetchone():
@@ -881,9 +1148,6 @@ def publish(rebase: bool = False) -> dict:
                 dst.commit()
                 if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise ValueError("Generated master failed integrity validation")
-            finally:
-                src.close()
-                dst.close()
             tmp.replace(path)
         cards = []
         for d in drafts:
@@ -900,7 +1164,10 @@ def publish(rebase: bool = False) -> dict:
              "base_sha256": base, "master_sha256": digest_file(path), "cards": cards,
              "events": plugin_events, "event_schedules": events,
              "daily_legend_races": daily_races,
-             "event_window_overrides": event_windows, "created": time.time()}
+             "daily_legend_trophy_windows": trophy_windows, "daily_legend_trophy_schema": DAILY_LEGEND_TROPHY_SCHEMA,
+             "daily_legend_start_overrides": daily_starts,
+             "event_window_overrides": event_windows, "event_window_schema": EVENT_WINDOW_SCHEMA,
+             "event_overwrite_all": overwrite_all, "misc_campaign_manual":misc_manual, "special_events": special, "created": time.time()}
         with _writing() as c:
             c.execute("INSERT OR REPLACE INTO revisions VALUES(?,?,?)", (digest, json.dumps(m, ensure_ascii=False), time.time()))
             c.execute("INSERT OR REPLACE INTO settings VALUES('active',?)", (digest,))
@@ -917,7 +1184,9 @@ def rebase_if_needed() -> dict:
     from . import master_data as M
     current = digest_file(M.MASTER_MDB_PATH)
     active = manifest()
-    if active and active.get("base_sha256") == current:
+    if (active and active.get("base_sha256") == current
+            and active.get("event_window_schema") == EVENT_WINDOW_SCHEMA
+            and active.get("daily_legend_trophy_schema") == DAILY_LEGEND_TROPHY_SCHEMA):
         return {"updated": False, "digest": active.get("digest", ""),
                 "daily_legend_races": len(active.get("daily_legend_races") or [])}
     # Create the private-master settings database on first run as well: the

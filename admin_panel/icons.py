@@ -27,7 +27,7 @@ CACHE = Path(__file__).resolve().parent / "cache" / "icons"
 VIVLO_CACHE = Path.home() / "Documents/VivloBot/cache/icons"
 LOCAL = Path(os.environ.get("UMA_TOOLS_ICONS", Path.home() / "Documents/Projects/uma-tools-master/icons"))
 REMOTE = "https://gametora.com/images/umamusume/"
-KINDS = ("item", "chara", "card", "support", "supportart", "skill", "banner", "storyevent", "transfer", "limitedshop")
+KINDS = ("item", "chara", "card", "support", "supportart", "skill", "banner", "storyevent", "transfer", "limitedshop", "campaign", "wallet")
 _locks: dict[str, threading.Lock] = {}
 _guard = threading.Lock()
 
@@ -86,13 +86,15 @@ def _sources(kind: str, ident: int) -> list:
     if kind == "storyevent":
         # GameTora's Story Event hero art is keyed directly by story_event_id.
         return [f"https://media.gametora.com/umamusume/story_events/hero/{ident}.png"]
-    if kind in {"transfer", "limitedshop"}:
+    if kind in {"transfer", "limitedshop", "campaign"}:
         # These are intentionally local-only until a verified mapping from the
         # master IDs to the official notice/game textures is available.
         roots = [LOCAL, VIVLO_CACHE, CACHE]
         names = (f"{ident}.png", f"event_{ident}.png", f"{kind}_{ident}.png")
-        folders = ("event", "events", "transfer", "limitedshop", kind)
+        folders = ("event", "events", "transfer", "limitedshop", "campaign", "campaigns", kind)
         return [root / folder / name for root in roots for folder in folders for name in names]
+    if kind == "wallet":
+        return [CACHE / "wallet" / str(ident)]
     return []
 
 
@@ -115,7 +117,7 @@ def get(kind: str, ident: int) -> bytes | None:
         return None
     # Bump art caches whose old fallback order could have stored generic
     # character portraits in place of costume art.
-    versioned = kind in {"card", "supportart", "banner", "storyevent", "transfer", "limitedshop"}
+    versioned = kind in {"card", "supportart", "banner", "storyevent", "transfer", "limitedshop", "campaign"}
     cached = CACHE / kind / (f"{ident}.v3.png" if versioned else f"{ident}.png")
     if cached.is_file():
         return cached.read_bytes()

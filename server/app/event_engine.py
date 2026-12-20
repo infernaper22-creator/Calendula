@@ -2244,27 +2244,6 @@ def _card_events(card_id: int) -> dict:
         merged[k or f"__cache_{len(merged)}"] = v
     return merged
 
-def debug_card_events(card_id: int):
-    gt = _card_events(card_id)
-
-    log.warning("========== CARD EVENTS DEBUG %s ==========", card_id)
-    log.warning("TOTAL EVENTS: %s", len(gt))
-
-    for key, ev in sorted(gt.items(), key=lambda x: str(x[0])):
-        if not isinstance(ev, dict):
-            continue
-
-        log.warning(
-            "KEY=%r | ID=%r | NAME=%r | SECTION=%r | TYPE=%r",
-            key,
-            ev.get("id"),
-            ev.get("name"),
-            ev.get("section"),
-            ev.get("type"),
-        )
-
-    log.warning("========== END CARD EVENTS DEBUG ==========")
-
 def support_events(card_id: int):
     """(chain, random) event lists for a support card, each [(story_id, title,
     event)]. Ground truth for chain-vs-random is the story-id range: chain events

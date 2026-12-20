@@ -3,7 +3,7 @@
 // wallet (carats, money, TP, RP), star pieces and the character collection.
 
 import { act, call, esc, fmt, gameIcon, icon, keepScroll, loadCatalog, store } from "./core.js";
-import { ask, empty, opts, targetPicker } from "./widgets.js";
+import { ask, empty, opts, targetPicker, stars } from "./widgets.js";
 
 const GROUPS = ["Recovery", "Training", "Race", "Scouting", "Currency", "Other"];
 const TABS = [["items", "Items"], ["wallet", "Wallet"], ["pieces", "Star pieces"], ["charas", "Characters"]];
@@ -70,61 +70,270 @@ export const itemsWin = {
     // ------------------------------------------------------------ wallet
     function renderWallet() {
       const w = data.wallet, tp = data.tp, rp = data.rp;
-      const field = (k, label, v) => `<label>${label}<input type="number" class="num wide" data-w="${k}" value="${v ?? 0}" min="0"></label>`;
-      body.innerHTML = `<div class="pane-top">${tabs()}</div><div class="pane-scroll"><div class="editor">
-        <div class="ed-sec"><div class="section">Carats</div><div class="ed-row">${field("fcoin", "Free carats", w.fcoin)}${field("coin", "Paid carats", w.coin)}
-          <button class="btn sm" data-quick="carats">Both 999,999,999</button></div>
-          <div class="faint">Free carats are spent first. Total ${fmt((w.fcoin || 0) + (w.coin || 0))}.</div></div>
-        <div class="ed-sec"><div class="section">Money</div><div class="ed-row">${field("money", "Monies (item 59)", data.items[59] || 0)}</div></div>
-        <div class="ed-sec"><div class="section">Training & race points</div><div class="ed-row">
-          ${field("tp", "TP", tp.current_tp)}${field("max_tp", "TP max", tp.max_tp)}${field("rp", "RP", rp.current_rp)}${field("max_rp", "RP max", rp.max_rp)}
-          <button class="btn sm" data-quick="fill">Fill to max</button></div></div>
-        <div class="row"><button class="btn primary" data-a="wallet">${icon("save")} Save wallet</button></div></div></div>`;
+
+      const field = (k, label, v) => `
+        <div class="wallet-item">
+          ${gameIcon("wallet", `${k}.png`)}
+          <div class="wallet-name">${label}</div>
+          <input type="number" class="num wide" data-w="${k}" value="${v ?? 0}" min="0">
+        </div>`;
+
+      const pairedField = (icon, label, fields) => `
+        <div class="wallet-item wallet-paired">
+          ${gameIcon("wallet", `${icon}.png`)}
+          <div class="wallet-name">${label}</div>
+          <div class="wallet-pair-inputs">
+            ${fields.map(([k, name, value]) => `
+              <label>
+                <span>${name}</span>
+                <input type="number" class="num wide" data-w="${k}" value="${value ?? 0}" min="0">
+              </label>
+            `).join("")}
+          </div>
+        </div>`;
+
+      body.innerHTML = `
+        <div class="pane-top">${tabs()}</div>
+        <div class="pane-scroll">
+          <div class="editor">
+
+            <div class="ed-sec">
+              <div class="section">Carats</div>
+              <div class="wallet-grid">
+                ${field("fcoin", "Free carats", w.fcoin)}
+                ${field("coin", "Paid carats", w.coin)}
+              </div>
+              <div class="wallet-actions">
+                <button class="btn sm" data-quick="carats">Both 999,999,999</button>
+              </div>
+              <div class="faint">
+                Free carats are spent first. Total ${fmt((w.fcoin || 0) + (w.coin || 0))}.
+              </div>
+            </div>
+
+            <div class="ed-sec">
+              <div class="section">Money</div>
+              <div class="wallet-grid">
+                ${field("money", "Monies (item 59)", data.items[59] || 0)}
+              </div>
+            </div>
+
+            <div class="ed-sec">
+              <div class="section">Training & race points</div>
+              <div class="wallet-grid">
+                ${pairedField("tp", "Training Points", [
+                  ["tp", "TP", tp.current_tp],
+                  ["max_tp", "TP Max", tp.max_tp]
+                ])}
+
+                ${pairedField("rp", "Race Points", [
+                  ["rp", "RP", rp.current_rp],
+                  ["max_rp", "RP Max", rp.max_rp]
+                ])}
+              </div>
+              <div class="wallet-actions">
+                <button class="btn sm" data-quick="fill">Fill to max</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <button class="btn primary" data-a="wallet">
+                ${icon("save")} Save wallet
+              </button>
+            </div>
+
+          </div>
+        </div>`;
     }
 
     // ------------------------------------------------------------ pieces
     function renderPieces() {
       const q = f.q.trim().toLowerCase();
       const seen = new Set();
-      const rows = cat.umas.cards.filter((c) => c.piece_id && !seen.has(c.piece_id) && seen.add(c.piece_id))
-        .filter((c) => !q || `${c.name} ${c.piece_id}`.toLowerCase().includes(q));
+
+      const rows = cat.umas.cards
+        .filter((c) => c.piece_id && !seen.has(c.piece_id) && seen.add(c.piece_id))
+        .filter((c) => !q || `${c.name} ${c.title} ${c.piece_id}`.toLowerCase().includes(q));
+
       const n = Object.keys(pendPieces).length;
+
       keepScroll(body, () => {
-        body.innerHTML = `<div class="pane-top">${tabs()}<div class="filters"><label class="search"><span>${icon("search")}</span>
-          <input type="text" data-q placeholder="Uma name" value="${esc(f.q)}" spellcheck="false"></label></div></div>
-          <div class="pane-scroll"><table class="grid left"><thead><tr><th>Uma</th><th>Piece id</th><th>Pieces</th></tr></thead><tbody>
-          ${rows.map((c) => `<tr><td><span class="row">${gameIcon("chara", c.chara_id, "xs")}${esc(c.name)}</span></td><td class="faint">${c.piece_id}</td>
-            <td><input type="number" class="num" data-piece="${c.piece_id}" value="${pendPieces[c.piece_id] ?? charas.pieces[c.piece_id] ?? 0}" min="0"></td></tr>`).join("")}
-          </tbody></table></div>
-          <div class="pane-foot"><button class="btn primary sm" data-a="pieces" ${n ? "" : "disabled"}>${icon("save")} Save ${n || ""}</button>
-            <span class="grow"></span><input type="number" class="num" data-pall value="999"><button class="btn sm" data-a="pall">Set all shown</button></div>`;
+        body.innerHTML = `
+          <div class="pane-top">
+            ${tabs()}
+            <div class="filters">
+              <label class="search">
+                <span>${icon("search")}</span>
+                <input type="text" data-q placeholder="Uma name"
+                  value="${esc(f.q)}" spellcheck="false">
+              </label>
+            </div>
+          </div>
+
+          <div class="pane-scroll">
+            <div class="pieces-grid">
+              ${rows.map((c) => `
+                <div class="piece-card">
+                  <span class="piece-badge">${c.default_rarity}★</span>
+
+                  <div class="piece-image">
+                    ${gameIcon("card", c.piece_id)}
+                  </div>
+
+                  <div class="piece-info">
+                    <div class="piece-name" title="${esc(c.name)}">
+                      ${esc(c.name)}
+                    </div>
+
+                    <div class="piece-title" title="${esc(c.title)}">
+                      ${esc(c.title)}
+                    </div>
+
+                    <input
+                      type="number"
+                      class="num"
+                      data-piece="${c.piece_id}"
+                      value="${pendPieces[c.piece_id] ?? charas.pieces[c.piece_id] ?? 0}"
+                      min="0"
+                    >
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+
+          <div class="pane-foot">
+            <button class="btn primary sm" data-a="pieces" ${n ? "" : "disabled"}>
+              ${icon("save")} Save ${n || ""}
+            </button>
+            <span class="grow"></span>
+            <input type="number" class="num" data-pall value="999">
+            <button class="btn sm" data-a="pall">Set all shown</button>
+          </div>
+        `;
+      });
+    }
+    // ------------------------------------------------------------ characters
+    
+    function renderCharas() {
+      const rows = new Map(charas.charas.map((c) => [c.chara_id, c]));
+
+      const ids = Object.keys(cat.misc.charas)
+        .map(Number)
+        .sort((a, b) => cat.misc.charas[a].localeCompare(cat.misc.charas[b]));
+
+      const q = f.q.trim().toLowerCase();
+
+      const shown = ids.filter((id) =>
+        cat.misc.charas[id].toLowerCase().includes(q)
+      );
+
+      win.charSel ||= new Set();
+      const sel = win.charSel;
+
+      keepScroll(body, () => {
+        body.innerHTML = `
+          <div class="pane-top">
+            ${tabs()}
+            <div class="filters">
+              <label class="search">
+                <span>${icon("search")}</span>
+                <input type="text" data-q placeholder="Character"
+                  value="${esc(f.q)}" spellcheck="false">
+              </label>
+
+              <span class="faint">
+                ${rows.size} in collection · ${sel.size} selected
+              </span>
+
+              <button class="linkish" data-csel="all">Select shown</button>
+              <button class="linkish" data-csel="none">Clear</button>
+            </div>
+          </div>
+
+          <div class="pane-scroll">
+            <div class="charas-grid">
+              ${shown.map((id) => {
+                const c = rows.get(id);
+
+                return `
+                  <div class="chara-card ${c ? "" : "missing"} ${sel.has(id) ? "on" : ""}"
+                    data-chara="${id}">
+
+                    <span class="chara-check">
+                      <input type="checkbox" data-cpick="${id}"
+                        ${sel.has(id) ? "checked" : ""}>
+                    </span>
+
+                    <div class="chara-image">
+                      ${gameIcon("chara", id)}
+                    </div>
+
+                    <div class="chara-info">
+                      <div class="chara-name" title="${esc(cat.misc.charas[id])}">
+                        ${esc(cat.misc.charas[id])}
+                      </div>
+
+                      ${c ? `
+                        <div class="chara-stats">
+                          <div class="chara-stat" title="Bond (love point)">
+                            <span class="chara-stat-icon">♥</span>
+                            <span>${fmt(c.love_point)}</span>
+                          </div>
+
+                          <div class="chara-stat" title="Fans">
+                            <span class="chara-stat-icon">♟</span>
+                            <span>${fmt(c.fan)}</span>
+                          </div>
+
+                          <div class="chara-stat" title="Careers run">
+                            <span class="chara-stat-icon">🏆</span>
+                            <span>${fmt(c.training_num)}</span>
+                          </div>
+                        </div>
+
+                        <div class="chara-grade">
+                          Best class: ${fmt(c.max_grade)}
+                        </div>
+                      ` : `
+                        <span class="chara-not-owned">Not in collection</span>
+                      `}
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+
+          <div class="pane-foot act">
+            <span class="grp">
+              Field
+              <select data-cf>
+                ${opts([
+                  ["love_point", "Bond (love point)"],
+                  ["fan", "Fans"],
+                  ["training_num", "Careers run"],
+                  ["max_grade", "Best class"]
+                ], win.state.cf || "love_point")}
+              </select>
+
+              <input type="number" class="num wide" data-cv
+                value="${win.state.cv ?? 9999}">
+            </span>
+
+            <label class="check">
+              <input type="checkbox" data-cadd checked> add missing
+            </label>
+
+            <button class="btn primary sm" data-a="charas"
+              ${sel.size ? "" : "disabled"}>
+              Set on ${sel.size}
+            </button>
+          </div>
+        `;
       });
     }
 
-    // ------------------------------------------------------------ characters
-    function renderCharas() {
-      const rows = new Map(charas.charas.map((c) => [c.chara_id, c]));
-      const ids = Object.keys(cat.misc.charas).map(Number).sort((a, b) => cat.misc.charas[a].localeCompare(cat.misc.charas[b]));
-      const q = f.q.trim().toLowerCase();
-      const shown = ids.filter((id) => !q || cat.misc.charas[id].toLowerCase().includes(q));
-      win.charSel ||= new Set();
-      const sel = win.charSel;
-      keepScroll(body, () => {
-        body.innerHTML = `<div class="pane-top">${tabs()}<div class="filters"><label class="search"><span>${icon("search")}</span>
-          <input type="text" data-q placeholder="Character" value="${esc(f.q)}" spellcheck="false"></label>
-          <span class="faint">${rows.size} in collection · ${sel.size} selected</span>
-          <button class="linkish" data-csel="all">Select shown</button><button class="linkish" data-csel="none">Clear</button></div></div>
-          <div class="pane-scroll"><table class="grid left"><thead><tr><th></th><th>Character</th><th>Bond</th><th>Fans</th><th>Careers</th><th>Best class</th></tr></thead><tbody>
-          ${shown.map((id) => { const c = rows.get(id); return `<tr class="${sel.has(id) ? "on" : ""}"><td><input type="checkbox" data-cpick="${id}" ${sel.has(id) ? "checked" : ""}></td>
-            <td><span class="row">${gameIcon("chara", id, "xs")}${esc(cat.misc.charas[id])}${c ? "" : ` <span class="faint">not in collection</span>`}</span></td>
-            <td>${c ? fmt(c.love_point) : "–"}</td><td>${c ? fmt(c.fan) : "–"}</td><td>${c ? fmt(c.training_num) : "–"}</td><td>${c ? fmt(c.max_grade) : "–"}</td></tr>`; }).join("")}
-          </tbody></table></div>
-          <div class="pane-foot act"><span class="grp">Field <select data-cf>${opts([["love_point", "Bond (love point)"], ["fan", "Fans"], ["training_num", "Careers run"], ["max_grade", "Best class"]], win.state.cf || "love_point")}</select>
-            <input type="number" class="num wide" data-cv value="${win.state.cv ?? 9999}"></span>
-            <label class="check"><input type="checkbox" data-cadd checked> add missing</label>
-            <button class="btn primary sm" data-a="charas" ${sel.size ? "" : "disabled"}>Set on ${sel.size}</button></div>`;
-      });
-    }
 
     async function onAction(a, btn) {
       if (a === "save") {

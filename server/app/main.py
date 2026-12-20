@@ -8,6 +8,7 @@ Run with:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import logging.handlers
 import os
@@ -26,18 +27,16 @@ from .admin_lifecycle import lifespan
 if region.PROCESS_REGION != "global":
     raise RuntimeError("app.main is the Global server; JP is app.jp.server")
 
-# Console keeps its level (UMA_LOG_LEVEL, default INFO); the FILE always
-# records DEBUG. Diagnosing a live incident used to mean having had the right
-# level set before it happened -- the 2026-09-05 debut report had no server-side
-# record at all because nothing was ever written to disk.
+# Normal operation: no DEBUG output unless explicitly requested.
 _LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
 _LOG_DIR.mkdir(exist_ok=True)
 _file_handler = logging.handlers.RotatingFileHandler(
     _LOG_DIR / "server.log", maxBytes=20_000_000, backupCount=3, encoding="utf-8")
-_file_handler.setLevel(logging.DEBUG)
+_level = os.environ.get("UMA_LOG_LEVEL", "INFO").upper()
+_file_handler.setLevel(_level)
 _file_handler.setFormatter(logging.Formatter(
     "%(asctime)s %(levelname)-7s %(name)s | %(message)s"))
-logging.basicConfig(level=logging.DEBUG,
+logging.basicConfig(level=_level,
                     handlers=[logging.StreamHandler(), _file_handler])
 logging.getLogger().handlers[0].setLevel(
     os.environ.get("UMA_LOG_LEVEL", "INFO").upper())
@@ -52,7 +51,16 @@ app.include_router(custom_support_http.router)
 async def dispatch(endpoint_path: str, request: Request):
     raw = await request.body()
     headers = dict(request.headers)
-    decoded = crypto.decode_request(raw, headers)
+    decoded = await asyncio.to_thread(crypto.decode_request, raw, headers)
+    from . import idle_jobs
+    if not await idle_jobs.wait_for_result(endpoint_path, decoded.payload, decoded.sid, decoded.udid_raw,
+                                           disconnected=request.is_disconnected):
+        return Response(status_code=204)  # socket already gone; no SID rotation or game response
+    body = await asyncio.to_thread(_process, endpoint_path, headers, decoded)
+    return Response(content=body, media_type="application/x-msgpack; charset=utf-8")
+
+
+def _process(endpoint_path, headers, decoded):
     # Hachimi has already redirected this request to the private server. Read
     # the RES-VER header the client itself sent; never make a version probe to
     # the official server. This also takes effect before tool/start_session is
@@ -60,15 +68,10 @@ async def dispatch(endpoint_path: str, request: Request):
     with runtime_config.use_request_resource_version(headers):
         with custom_support.request_context(headers, decoded.payload):
             patched = custom_support.project(
-                pipeline.handle_decoded(endpoint_path, decoded.payload, decoded.sid or None)
+                pipeline.handle_decoded(endpoint_path, decoded.payload, decoded.sid or None,
+                                        udid_raw=decoded.udid_raw)
             )
+            from . import trainer_notes_experiment
+            trainer_notes_experiment.observe(endpoint_path, patched, headers)
             body = crypto.encode_response(patched, decoded.udid_raw)
-    # VERIFIED 2026-08-11 against a live real-server capture
-    # (tools/capture_proxy.py --upstream real): the real server's
-    # Content-Type is "application/x-msgpack; charset=utf-8", not
-    # "text/plain". Content itself was independently proven byte-correct
-    # (a real captured response replayed verbatim through this exact code
-    # path still failed client-side -- see docs/LINUX_LOGIN_FIX.md), so this
-    # header is the next remaining, evidence-backed difference between what
-    # we send and what the real server sends.
-    return Response(content=body, media_type="application/x-msgpack; charset=utf-8")
+    return body

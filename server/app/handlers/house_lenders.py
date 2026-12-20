@@ -25,23 +25,13 @@ participants in the serverwide social graph: everyone follows them, they
 follow everyone back (so they read as mutual friends, state 3), and every
 screen that renders a real player renders them too.
 
-WHY THEY HAVE NO LOGIN BLOB
----------------------------
-A real account's directory card is derived from its load/index blob, which is
-~3.1 MB. These accounts never log in, so seeding six of those would cost
-~18 MB to store facts we already know. build_card is bypassed and their cards
-are written directly instead -- the one place in this codebase where a
-directory card is authored rather than derived, precisely because there is no
-player behind it to derive it from.
-
-THIS IS NOT FABRICATING PLAYERS
--------------------------------
-The rule this project follows (user_profile.py, single_mode_team.py) is: do
-not invent other real players. These are not presented as other players --
-they are the house's own lending accounts, they were already an explicit,
-user-directed exception to that rule, and their numbers are deliberately
-minimal and obviously non-competitive (1 fan, rank_score 1) rather than
-dressed up to look like a real trainer's career.
+PLAYABLE PROFILE MIGRATION
+--------------------------
+The legacy directory rows are input only. player_profiles.ensure initializes
+the same regional login seed, starter collection and credentials as any
+player, retains existing support cards and complete veterans, and replaces
+incomplete directory-only veteran stubs with real owned starter records.
+The stable default IDs remain unchanged and can now be selected in Users.
 """
 
 from __future__ import annotations
@@ -152,27 +142,22 @@ def ensure_accounts() -> list:
     save_state writes only keys whose serialized text differs."""
     from . import single_mode_team
 
+    from .. import player_profiles
     ids = []
     for index, (card_id, name) in enumerate(single_mode_team._DEFAULT_FRIEND_CARDS):
         vid = str(lender_viewer_id(index))
-        ids.append(vid)
+        if player_profiles.deleted(vid):
+            continue
         existing = state_store.get_state(vid)
-        card = (existing or {}).get(directory.DIRECTORY_KEY)
-        if (existing is not None and isinstance(card, dict)
-                and card.get("version") == directory.CARD_VERSION
-                and card.get("support_card_id") == card_id):
-            continue
-        try:
-            fresh = _build_state(index, card_id, name)
-        except Exception:
-            log.exception("house_lenders: could not build lender for card %s", card_id)
-            continue
-        # Merge rather than replace: a lender that has picked up real social
-        # state (followers, a circle membership) must not lose it to a
-        # definition refresh.
-        merged = dict(existing or {})
-        merged.update(fresh)
-        state_store.save_state(vid, merged)
+        if existing is None:
+            try:
+                fresh = _build_state(index, card_id, name)
+            except ValueError:
+                continue
+            state_store.save_state(vid, fresh)
+        if not player_profiles.complete(vid):
+            player_profiles.ensure(vid, name)
+        ids.append(vid)
     return ids
 
 
@@ -189,9 +174,17 @@ def ensure_followed(viewer_id) -> None:
     me = str(viewer_id)
     if me in set(lender_ids()):
         return
+    from .. import player_profiles
+    if not player_profiles.complete(me):
+        return
+    st = state_store.get_state(me)
+    if st.get("house_friends_initialized"):
+        return
     mine = social.following(me)
     theirs = social.followers(me)
     for vid in lender_ids():
+        if not player_profiles.complete(vid):
+            continue
         try:
             if vid not in mine:
                 social.follow(me, vid)
@@ -199,3 +192,6 @@ def ensure_followed(viewer_id) -> None:
                 social.follow(vid, me)
         except Exception:
             log.exception("house_lenders: could not link %s <-> %s", me, vid)
+
+    st["house_friends_initialized"] = True
+    state_store.save_state(me, st)

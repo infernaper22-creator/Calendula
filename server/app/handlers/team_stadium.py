@@ -18,7 +18,7 @@ from datetime import time as _dt_time
 
 log = logging.getLogger("uma-server")
 
-from .. import config, region
+from .. import config, region, trials_population
 from .. import master_data
 from .. import patch
 from .. import rating_formula
@@ -229,10 +229,23 @@ def _parse_hms(value: str) -> _dt_time:
 
 
 def _schedule_now():
+    from datetime import timedelta
     from zoneinfo import ZoneInfo
-    # Global schedule values align with UTC capture terms; JP values are JST.
-    name = config.get("team_trials_timezone", "Asia/Tokyo" if region.PROCESS_REGION == "jp" else "UTC")
-    return datetime.fromtimestamp(patch._servertime(), ZoneInfo(name))
+    # UTC and modern Japan do not require OS timezone data (Windows).
+    default = "Asia/Tokyo" if region.PROCESS_REGION == "jp" else "UTC"
+    name = config.get("team_trials_timezone", default)
+    if name == "UTC":
+        tz = timezone.utc
+    elif name == "Asia/Tokyo":
+        tz = timezone(timedelta(hours=9), "JST")
+    else:
+        tz = ZoneInfo(name)  # custom zones require the installed zone database
+    return datetime.fromtimestamp(patch._servertime(), tz)
+
+
+def _match_started(match):
+    # start commits RP and these results in the same save.
+    return bool(match and (match.get("rounds") or match.get("start_response")))
 
 
 def _week_second(day, value):
@@ -267,8 +280,59 @@ def _term_id() -> int:
     return int(start.strftime("%Y%m%d"))
 
 
-def _leaderboard(viewer_id, st, *, all_classes=False, term=None):
+def _population_entries(term, cls=None):
+    if config.get("team_trials_simulated_ranking", True) is False:
+        return []
+    current = _term_id()
+    if term > current:
+        return []
+    scale = config.get_float("team_trials_simulated_score_scale") or 1.0
+    scale = min(10.0, max(.05, scale))
+    reference = config.get("team_trials_reference_scores", None)
+    if reference is None and config.get("team_trials_auto_calibration", True):
+        from .. import trials_calibration
+        reference = trials_calibration.reference_for(
+            region.data_dir(), region.CURRENT_REGION.get(), term)
+    anchors = None
+    if isinstance(reference, dict):
+        try:
+            up_row, keep_row = _team_class_row(5), _team_class_row(6)
+            promotion = reference["promotion_points"]
+            retention = reference["retention_points"]
+            up_fraction = int(up_row["class_up_range"]) / 100
+            keep_fraction = 1 - int(keep_row["class_down_range"]) / 100
+            if (type(promotion) is not int or type(retention) is not int or
+                    not 0 < promotion < retention <= 100_000_000 or
+                    not 0 < up_fraction <= 1 or not 0 < keep_fraction <= 1):
+                raise ValueError("invalid reference scores")
+            anchors = (promotion, retention, up_fraction, keep_fraction)
+        except (ValueError, KeyError, TypeError):
+            log.warning("team_trials_reference_scores invalid; keeping default profile")
+    # Apply new references only to a newly recorded current term; do not
+    # retroactively recalibrate a previously closed week.
+    profile = trials_population.term_profile(region.data_dir(),
+                                                region.CURRENT_REGION.get(), term, scale,
+                                                reference=anchors if term == current else None)
+    if term < current:
+        progress = 1.0
+    else:
+        now = _schedule_now()
+        row = master_data.query_one("SELECT * FROM team_stadium LIMIT 1")
+        start = _week_second(row["race_start_date"], row["race_start_time"]) if row else 0
+        end = _week_second(row["race_end_date"], row["race_end_time"]) if row else 604799
+        duration = (end - start) % 604800 or 604800
+        elapsed = (now.weekday()*86400 + now.hour*3600 + now.minute*60 + now.second - start) % 604800
+        # First few minutes: a handful of fast starters can already have a score.
+        progress = min(1., elapsed / duration)
+    return trials_population.entries(region.CURRENT_REGION.get(), term, profile,
+                                     range(1, 7) if cls is None else (cls,), progress)
+
+
+def _leaderboard(viewer_id, st, *, all_classes=False, term=None, simulated=True):
     term = st.get("term_id", _term_id()) if term is None else term
+    target_class = st.get("team_class", 1)
+    if st.get("term_id", _term_id()) != term:
+        target_class = st.get("weekly_history", {}).get(str(term), {}).get("team_class", target_class)
     states = state_store.all_states_for_key(TEAM_STADIUM_STATE_KEY)
     states[str(viewer_id)] = st
     entries = []
@@ -278,10 +342,14 @@ def _leaderboard(viewer_id, st, *, all_classes=False, term=None):
         snapshot = other if other.get("term_id", _term_id()) == term else other.get("weekly_history", {}).get(str(term))
         if not snapshot or not snapshot.get("best_point"):
             continue
-        if not all_classes and snapshot.get("team_class", 1) != st.get("team_class", 1):
+        if not all_classes and snapshot.get("team_class", 1) != target_class:
             continue
         entries.append({"term_id": term, "viewer_id": int(oid),
                         "team_class": snapshot.get("team_class", 1), "best_point": snapshot["best_point"]})
+    if simulated:
+        real_ids = {int(oid) for oid in states}
+        entries.extend(e for e in _population_entries(term, None if all_classes else target_class)
+                       if e["viewer_id"] not in real_ids)
     entries.sort(key=lambda e: (-e["best_point"], e["viewer_id"]))
     previous, rank = None, 0
     for i, entry in enumerate(entries, 1):
@@ -319,7 +387,7 @@ def _ensure_week(viewer_id, full_state, st):
         # Existing unscoped best scores migrate into the first tracked term.
         st["term_id"] = current
         return []
-    if st["term_id"] == current or (st.get("current_match") or {}).get("rounds"):
+    if st["term_id"] == current or _match_started(st.get("current_match")):
         return []
     old_class = st.get("team_class", 1)
     rank = _ranking_entry(viewer_id, st)["rank"]
@@ -340,6 +408,7 @@ def _ensure_week(viewer_id, full_state, st):
         st["best_team_class"] = max(st.get("best_team_class", 1), new_class)
     st["term_id"], st["best_point"] = current, 0
     st["current_match"] = None
+    st.pop("pending_offers", None)
     st["team_class_change_state"] = 1 if st["team_class"] != old_class else 0
     st.setdefault("pending_weekly_rewards", []).extend(rewards)
     return []
@@ -550,10 +619,46 @@ def _real_opponent_candidates(viewer_id, my_evaluation_point: int, my_team_class
 
 
 def _trainer_name_for(viewer_id) -> str:
+    if trials_population.is_bot(viewer_id):
+        return trials_population.name(viewer_id, region.CURRENT_REGION.get())
     return f"Trainer{str(viewer_id)[-4:]}"
 
 
+@master_data.context_cache(maxsize=32)
+def _available_honors(day):
+    try:
+        return tuple(int(r["id"]) for r in master_data.query(
+            "SELECT id FROM honor_data WHERE substr(start_date,1,10)<=? "
+            "AND substr(end_date,1,10)>=? ORDER BY id", (day, day)))
+    except Exception:
+        log.exception("Unable to resolve simulated trainer honors")
+        return ()
+
+
+@master_data.context_cache(maxsize=8)
+def _population_portraits():
+    portraits = []
+    for row in _npc_pool():
+        card = row["card_id"]
+        chara = row["chara_id"]
+        dress = trained_chara.dress_for_card(card, chara)
+        if chara and dress:
+            portraits.append((chara, dress))
+    return tuple(sorted(set(portraits)))
+
+
 def _user_info_at_friend(viewer_id):
+    if trials_population.is_bot(viewer_id):
+        day = _schedule_now().strftime("%Y-%m-%d")
+        ids = _available_honors(day)
+        honor = trials_population.honor_id(viewer_id, region.CURRENT_REGION.get(), ids)
+        info = {"viewer_id": int(viewer_id), "name": _trainer_name_for(viewer_id),
+                "honor_id": honor, "honor_data": {"honor_id": honor}}
+        portraits = _population_portraits()
+        if portraits:
+            chara, dress = portraits[trials_population.stable_int("portrait", viewer_id) % len(portraits)]
+            info.update(leader_chara_id=chara, leader_chara_dress_id=dress)
+        return info
     full_state = state_store.get_state(viewer_id) or {}
     info = copy.deepcopy((full_state.get("load_index", {}).get("data") or {}).get("user_info") or {})
     info.update(viewer_id=int(viewer_id), name=info.get("name") or _trainer_name_for(viewer_id))
@@ -618,7 +723,7 @@ def _build_opponent(opponent_viewer_id, st: dict, roster: dict, evaluation_point
     # uses the trainer's leader character and dress for its large portrait;
     # zero defaults here render as the solid red missing-asset panel even when
     # every selectable trained character has a valid card_id.
-    if _MOB_OPPONENT_VIEWER_BASE <= int(opponent_viewer_id) < _MOB_OPPONENT_VIEWER_BASE + 1000:
+    if trials_population.is_bot(opponent_viewer_id):
         roster_by_id = _index_roster(roster)
         leader_slot = next((slot for slot in team_data_array or ()
                             if slot.get("trained_chara_id") in roster_by_id), None)
@@ -702,7 +807,7 @@ def _npc_pool() -> tuple:
 
 
 def _mob_opponent_team(chara_info_like: dict, evaluation_point: int,
-                       viewer_id: int = 0, offer_index: int = 0, team_class: int = 6) -> tuple:
+                       viewer_id: int = 0, offer_index: int = 0, team_class: int = 6, seed=None) -> tuple:
     """Fallback when too few real accounts have an eligible roster: build a
     synthetic 15-slot roster from single_mode_npc, rescaled to land near the
     target evaluation_point ("comparable strength"). Returns (team_data_array,
@@ -717,7 +822,7 @@ def _mob_opponent_team(chara_info_like: dict, evaluation_point: int,
     rows = _npc_pool()
     if not rows:
         return [], {}
-    rng = random.Random(secrets.randbits(64))
+    rng = random.Random(secrets.randbits(64) if seed is None else seed)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     team_data_array = []
     roster = {}
@@ -763,7 +868,7 @@ def _mob_opponent_team(chara_info_like: dict, evaluation_point: int,
                 "single_mode_chara_id": next_id,
                 "card_id": card_id,
                 "mob_id": row["mob_id"],
-                "trainer_name": "Trainer",
+                "trainer_name": _trainer_name_for(viewer_id),
                 "running_style": max(
                     _APTITUDE_BY_STYLE,
                     key=lambda k: row[_APTITUDE_BY_STYLE[k]] or 0
@@ -869,9 +974,12 @@ def _opponent_offers(viewer_id, my_evaluation_point: int, my_team_class: int = 1
     missing = max(0, _OPPONENT_OFFER_SIZE - len(offers))
     real_only = config.get("team_trials_real_opponents_only", False) is True
     if not real_only:
+        used_ids = {int(o[0]) for o in offers}
+        available = [i for i in trials_population.class_ids(my_team_class) if i not in used_ids]
+        bot_ids = random.SystemRandom().sample(available, missing)
         for i, target in enumerate(_mob_offer_targets(
                 my_evaluation_point, missing, _OPPONENT_OFFER_SIZE - missing)):
-            mob_viewer = _MOB_OPPONENT_VIEWER_BASE + i
+            mob_viewer = bot_ids[i]
             team_data_array, roster = _mob_opponent_team(
                 {}, target, viewer_id=mob_viewer, offer_index=i, team_class=my_team_class)
             offers.append((str(mob_viewer), team_data_array, list(roster.values()),
@@ -1251,16 +1359,18 @@ def handle_index(payload: dict) -> dict:
     st = _team_stadium_state(full_state)
     _ensure_week(viewer_id, full_state, st)
     rewards = st.pop("pending_weekly_rewards", []) + _grant_rank_rewards(full_state, st)
-    state_store.save_state(viewer_id, full_state)
     match = st.get("current_match")
-    if match and match.get("user_team") and not _covers_every_distance(match["user_team"]):
-        st.pop("current_match")
-        state_store.save_state(viewer_id, full_state)
+    if match and not _match_started(match):
+        # Old versions persisted a selection while browsing. The client
+        # interprets status 1 as a resume and sends a zero-filled opponent.
+        # No start response/rounds means no committed race: abandon it.
+        st["current_match"] = None
+        st.pop("pending_offers", None)
         match = None
-    # RaceStatusType (dump.cs TeamStadiumDefine): 0=None, 1=Decide, 2=Race.
-    race_status = 0
-    if match:
-        race_status = 2 if match.get("rounds") else 1
+    # Only a committed race is resumable. Preserve it even if the user's
+    # currently edited lineup is incomplete; the match owns its snapshot.
+    race_status = 2 if _match_started(match) else 0
+    state_store.save_state(viewer_id, full_state)
     return _ok({
         "team_stadium_id": 1,
         "team_stadium_user": {
@@ -1284,7 +1394,7 @@ def handle_team_edit(payload: dict) -> dict:
         return _refuse()
 
     full_state = state_store.get_state(viewer_id) or {}
-    if (full_state.get(TEAM_STADIUM_STATE_KEY, {}).get("current_match") or {}).get("chosen"):
+    if _match_started(full_state.get(TEAM_STADIUM_STATE_KEY, {}).get("current_match")):
         return _refuse()
     owned = {c.get("trained_chara_id")
              for c in trained_chara._get_or_seed_roster(viewer_id)}
@@ -1329,6 +1439,9 @@ def handle_team_edit(payload: dict) -> dict:
     st["team_data_array"] = sorted(by_slot.values(),
                                    key=lambda e: (e["distance_type"], e["member_id"]))
 
+    st.pop("pending_offers", None)
+    if not _match_started(st.get("current_match")):
+        st["current_match"] = None
     old_ep = st.get("team_evaluation_point") or 0
     st["team_evaluation_point"] = _team_evaluation_point(
         st["team_data_array"], _roster_by_id(viewer_id))
@@ -1357,7 +1470,7 @@ def handle_opponent_list(payload: dict) -> dict:
     if not st.get("team_data_array"):
         return _refuse(ResultCode.TEAM_STADIUM_NOT_FOUND_TEAM)   # nothing to matchmake with -- must team_edit first
 
-    if (st.get("current_match") or {}).get("rounds"):
+    if _match_started(st.get("current_match")):
         return _ok({"opponent_info_array": st["current_match"].get("offers", [])})
     _ensure_week(viewer_id, full_state, st)
     my_ep = _team_evaluation_point(st["team_data_array"], _roster_by_id(viewer_id))
@@ -1366,7 +1479,8 @@ def handle_opponent_list(payload: dict) -> dict:
         log.warning("team_stadium/opponent_list: no real opponents eligible for viewer %s; "
                     "generated offers disabled by team_trials_real_opponents_only", viewer_id)
         return _refuse()
-    st["current_match"] = {
+    st["current_match"] = None
+    st["pending_offers"] = {
         "candidates": {key: {"team_data_array": tda, "roster": roster, "team_class": team_class,
                              "evaluation_point": ep}
                        for key, _wire, tda, roster, team_class, ep in offers},
@@ -1374,10 +1488,6 @@ def handle_opponent_list(payload: dict) -> dict:
         "seed": secrets.randbits(63), "term_id": st["term_id"],
         "offers": [wire for _key, wire, _tda, _roster, _cls, _ep in offers],
     }
-    st["consecutive_win_count"] = 0
-    st.pop("last_end_response", None)
-    st.pop("last_skip_response", None)
-    st.pop("last_completed_start_response", None)
     state_store.save_state(viewer_id, full_state)
     return _ok({"opponent_info_array": [wire for _key, wire, _tda, _roster, _cls, _ep in offers]})
 
@@ -1387,29 +1497,44 @@ def handle_decide_frame_order(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     full_state = state_store.get_state(viewer_id) or {}
     st = _team_stadium_state(full_state)
-    match = st.get("current_match")
-    candidates = (match or {}).get("candidates") or {}
-    if match and "offers" not in match:
+    active = st.get("current_match") or {}
+    submitted = payload.get("opponent_info") or {}
+    if not isinstance(submitted, dict):
+        return _refuse()
+    explicit = submitted.get("opponent_viewer_id") or payload.get("opponent_viewer_id")
+    strength = payload.get("opponent_strength", submitted.get("strength"))
+    # Captured client resume request: opponent_info has strength=0,
+    # opponent_viewer_id=0 and no roster. It is not a selection.
+    resume = not explicit and strength in (None, 0)
+    if resume:
+        if _match_started(active) and active.get("selection_response"):
+            return _ok(copy.deepcopy(active["selection_response"]))
+        log.info("team_stadium/decide_frame_order: no started match to resume")
+        return _refuse()
+    if strength == 0:
+        strength = None
+    match = active if active.get("chosen") or _match_started(active) else (
+        st.get("pending_offers") or active)
+    if not match or (not _match_started(match) and match.get("term_id") != _term_id()):
+        return _refuse()
+    candidates = match.get("candidates") or {}
+    if "offers" not in match:
         match["offers"] = [_build_opponent(int(k), c, c["roster"], c.get("evaluation_point", 0), strength=i)
                            for i, (k, c) in enumerate(candidates.items(), 1)]
-    if (match or {}).get("selection_response"):
+    key = str(explicit or "")
+    if strength is not None:
+        match_offer = next((o for o in match["offers"] if o["strength"] == strength), None)
+        if not match_offer or (key and key != str(match_offer["opponent_viewer_id"])):
+            return _refuse()
+        key = str(match_offer["opponent_viewer_id"])
+    if not key or key not in candidates:
+        return _refuse()
+    if match.get("selection_response"):
+        if key != str((match.get("chosen") or {}).get("key")):
+            return _refuse()
         return _ok(copy.deepcopy(match["selection_response"]))
-    submitted = payload.get("opponent_info") or {}
-    if "opponent_strength" in payload:
-        submitted = next((o for o in (match or {}).get("offers", [])
-                          if o["strength"] == payload["opponent_strength"]), {})
-        if not submitted:
-            return _refuse()
-    key = str(submitted.get("opponent_viewer_id") or "")
-    if key not in candidates:
-        if submitted.get("opponent_viewer_id"):
-            return _refuse()
-        if candidates:
-            key = next(iter(candidates))
-        else:
-            log.warning("team_stadium/decide_frame_order REFUSED (no candidates): "
-                        "match_present=%s submitted=%s", bool(match), submitted)
-            return _refuse()
+    if _match_started(active):
+        return _refuse()
 
     chosen = match["candidates"][key]
     opp_roster = _index_roster(chosen["roster"])   # see _index_roster's docstring
@@ -1460,6 +1585,12 @@ def handle_decide_frame_order(payload: dict) -> dict:
                 [{"trained_chara_id": k} for k in opp_roster], opp_roster),
         "winning_reward_guarantee_status": opponent_info.get("winning_reward_guarantee_status", 0),
     }
+    st["current_match"] = match
+    st.pop("pending_offers", None)
+    st["consecutive_win_count"] = 0
+    st.pop("last_end_response", None)
+    st.pop("last_skip_response", None)
+    st.pop("last_completed_start_response", None)
     state_store.save_state(viewer_id, full_state)
     return _ok(copy.deepcopy(match["selection_response"]))
 
@@ -1544,7 +1675,7 @@ def handle_start(payload: dict) -> dict:
         return _ok(response)
     if match.get("rounds"):
         return _refuse()  # Legacy completed rounds must be settled, never charged again.
-    if _current_term_state() != 1:
+    if _current_term_state() != 1 or match.get("term_id") != _term_id():
         return _refuse()
     # Work on an isolated state; charge and outcomes commit together only on success.
     full_state = copy.deepcopy(full_state)
@@ -1785,6 +1916,15 @@ def handle_replay_check(payload: dict) -> dict:
     return {"response_code": 1, "data_headers": {"result_code": 1, "notifications": {}}}
 
 
+def _completed_match_total(rounds, opponent_ep):
+    """Single source of truth for live settlement and offline calibration."""
+    bonus = 0
+    if sum(r["win_type"] == 1 for r in rounds) >= 3:
+        raw = _raw_score(10, 1, 1)
+        bonus = raw + math.ceil(raw * _opponent_bonus_rate(opponent_ep))
+    return sum(r["team_total_score"] for r in rounds) + bonus, bonus
+
+
 @registry.endpoint("team_stadium/all_race_end")
 def handle_all_race_end(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
@@ -1800,13 +1940,8 @@ def handle_all_race_end(payload: dict) -> dict:
     wins = sum(1 for r in rounds if r["win_type"] == 1)
     losses = sum(r["win_type"] == 2 for r in rounds)
     match_won = wins > losses
-    bonus = 0
-    if wins >= 3:
-        chosen = match.get("chosen") or {}
-        opponent_bonus = _opponent_bonus_rate(chosen.get("evaluation_point") or 0)
-        raw = _raw_score(10, 1, 1)
-        bonus = raw + math.ceil(raw * opponent_bonus)
-    final_total = sum(r["team_total_score"] for r in rounds) + bonus
+    final_total, bonus = _completed_match_total(
+        rounds, (match.get("chosen") or {}).get("evaluation_point") or 0)
 
     st["team_evaluation_point"] = _team_evaluation_point(
         st["team_data_array"], _roster_by_id(viewer_id))
@@ -1836,7 +1971,8 @@ def handle_all_race_end(payload: dict) -> dict:
     st["last_completed_start_response"] = copy.deepcopy(match.get("start_response"))
     st["current_match"] = None   # match closed -- opponent_list must run again
 
-    add_love_point = 2 if match_won else 1
+    from .. import career_campaigns
+    add_love_point = career_campaigns.bond_points(2 if match_won else 1, target_type=7)
     my_roster = _roster_by_id(viewer_id)
     love_charas = []
     selected_roster = _index_roster(match.get("user_roster") or list(my_roster.values()))
@@ -1954,6 +2090,32 @@ def handle_all_race_end(payload: dict) -> dict:
 @registry.endpoint("team_stadium/user_detail")
 def handle_user_detail(payload: dict) -> dict:
     viewer_id = payload.get("target_viewer_id") or payload["viewer_id"]
+    if trials_population.is_bot(viewer_id):
+        owner = state_store.get_state(payload["viewer_id"]) or {}
+        own_st = owner.get(TEAM_STADIUM_STATE_KEY) or {}
+        snapshot = None
+        for match in (own_st.get("current_match"), own_st.get("pending_offers")):
+            snapshot = (match or {}).get("candidates", {}).get(str(viewer_id))
+            if snapshot:
+                break
+        cls = snapshot.get("team_class", 1) if snapshot else trials_population.bot_class(viewer_id)
+        term = _term_id()
+        entry = next((e for e in _population_entries(term, cls) if e["viewer_id"] == int(viewer_id)), {})
+        point = entry.get("best_point", 0)
+        if snapshot:
+            tda, roster = snapshot["team_data_array"], _index_roster(snapshot["roster"])
+        else:
+            # Preview only: use the existing server-side generated roster helper.
+            # Score and team evaluation are different metrics; this is a local
+            # display proxy, never written to an actual account.
+            ep = max(1000, min(600000, round(point * .18)))
+            tda, roster = _mob_opponent_team({}, ep, viewer_id=int(viewer_id),
+                                           team_class=cls, seed=trials_population.stable_int(
+                                               region.CURRENT_REGION.get(), term, viewer_id))
+        return _ok({"team_stadium_user": {"team_class": cls, "best_team_class": cls,
+                                         "best_point": point},
+                    "team_data_array": _wire_team_data_array(tda),
+                    "trained_chara_array": _wire_trained_chara_array(tda, roster)})
     full_state = state_store.get_state(viewer_id) or {}
     st = _team_stadium_state(full_state)
     return _ok({
@@ -1977,11 +2139,15 @@ def handle_ranking(payload: dict) -> dict:
     kind = payload.get("ranking_type", 1)
     if kind not in (1, 2, 3):
         return _refuse()
-    entries = _leaderboard(viewer_id, st, all_classes=kind != 1)
+    entries = _leaderboard(viewer_id, st, all_classes=kind != 1, simulated=kind != 3)
     if kind == 3:
         from .. import social
         friends = {str(v) for v in social.following(viewer_id)} | {str(viewer_id)}
         entries = [e for e in entries if str(e["viewer_id"]) in friends]
+    else:
+        limit = max(1, min(1000, config.get_int("team_trials_ranking_display_limit", 100)))
+        entries = [e for i, e in enumerate(entries)
+                   if i < limit or not trials_population.is_bot(e["viewer_id"])]
     return _ok({"ranking_array": entries,
                 "summary_user_info_array": [_user_info_at_friend(e["viewer_id"]) for e in entries],
                 "user_friend_array": []})

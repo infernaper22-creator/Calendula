@@ -1,0 +1,12 @@
+# Runtime imports needed by the complete test suite (Global and JP).
+# Asset extraction/research packages in requirements.txt are not required here.
+fastapi
+uvicorn[standard]
+msgpack
+pycryptodome
+cryptography
+lz4
+Pillow
+tzdata
+# HTTP integration tests (not needed to serve the game).
+httpx

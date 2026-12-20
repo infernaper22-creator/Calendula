@@ -133,6 +133,8 @@ def _active_event():
             if row and (config.get("transfer_event_force", False) or row["start_date"] <= now <= row["end_date"]):
                 return row
             return None
+    if config.get("event_overwrite_all", False):
+        return None
     now = patch._servertime()
     return master_data.query_one(
         "SELECT * FROM transfer_event_data WHERE start_date<=? AND end_date>=?"

@@ -18,8 +18,7 @@ export const RARITY = { 1: "R", 2: "SR", 3: "SSR" };
 
 export const aptBadge = (v) => `<span class="apt g${v || 1}">${GRADE[v || 1] || "?"}</span>`;
 export const aptRow = (apt) => `<span class="apts">${apt.map((v, i) => `<span title="${APT_LABELS[i]}">${aptBadge(v)}</span>`).join("")}</span>`;
-export const gradeOptions = (sel, withAny = false) => (withAny ? `<option value="">Any</option>` : "")
-  + [8, 7, 6, 5, 4, 3, 2, 1].map((v) => `<option value="${v}" ${+sel === v ? "selected" : ""}>${GRADE[v]}${withAny ? "+" : ""}</option>`).join("");
+export const gradeOptions = (sel, withAny = false) => (withAny ? `<option value="">Any</option>` : "") + [8, 7, 6, 5, 4, 3, 2, 1].map((v) => `<option value="${v}" ${+sel === v ? "selected" : ""}>${GRADE[v]}</option>`).join("");
 export const stars = (n, max = 5) => `<span class="stars">${"★".repeat(Math.max(0, n || 0))}<span class="off">${"★".repeat(Math.max(0, max - (n || 0)))}</span></span>`;
 export const lbDiamonds = (lb) => `<span class="lb">${[0, 1, 2, 3].map((i) => `<i class="${i < lb ? "on" : ""}"></i>`).join("")}</span>`;
 export const opts = (pairs, sel) => pairs.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(sel) ? "selected" : ""}>${esc(t)}</option>`).join("");

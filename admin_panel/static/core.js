@@ -40,11 +40,15 @@ export const ICON_VERSION = 4;
 const FALLBACK = { supportart: "support" };
 export const gameIcon = (kind, id, cls = "") => {
   if (!id) return `<span class="gicon ${cls} missing"></span>`;
+  if (kind === "wallet") {
+    return `<img class="gicon ${cls}" src="/icons/wallet/${id}" loading="lazy" alt="" onerror="this.classList.add('missing')">`;
+  } 
   const fb = FALLBACK[kind];
   const fbId = kind === "card" ? Math.floor(id / 100) : id;
   const onerr = fb ? `this.onerror=()=>this.classList.add('missing');this.src='/icons/${fb}/${fbId}?v=${ICON_VERSION}'` : "this.classList.add('missing')";
   const custom = ["support", "supportart"].includes(kind) && store.catalogs[store.region]?.supportById?.get(+id)?.custom;
   const src = custom ? `/custom-icons/${store.region}/${kind}/${id}?v=${ICON_VERSION}` : `/icons/${kind}/${id}?v=${ICON_VERSION}`;
+
   return `<img class="gicon ${cls}" src="${src}" loading="lazy" alt="" onerror="${onerr}">`;
 };
 

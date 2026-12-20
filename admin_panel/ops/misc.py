@@ -303,35 +303,85 @@ def music_set(viewer, args):
 
 @op("friends.list")
 def friends_list(viewer, args):
-    full_state = load(viewer)
+    from app import player_profiles as profiles, social
+    profiles.prepare(viewer)
     out = []
-    for i, f in enumerate(full_state.get(T.FRIEND_SUPPORT_INJECT_KEY) or []):
+    for f in profiles.summaries(viewer):
         usc = f.get("user_support_card") or {}
-        out.append({"index": i, "name": f.get("name"), "viewer_id": f.get("viewer_id"),
-                    "support_card_id": usc.get("support_card_id") or f.get("support_card_id"),
-                    "lb": usc.get("limit_break_count"), "exp": usc.get("exp")})
+        v = f.get("user_trained_chara") or {}
+        out.append({"name": f.get("name"), "viewer_id": str(f["viewer_id"]),
+                    "support_card_id": usc.get("support_card_id"), "lb": usc.get("limit_break_count"),
+                    "exp": usc.get("exp"), "veteran": v.get("trained_chara_id"),
+                    "friend_state": f.get("friend_state")})
     return out
 
 
-@op("friends.add", label="Friend card {support_card_id}")
+@op("friends.add")
 def friends_add(viewer, args):
-    sid = int_arg(args, "support_card_id", None, 1)
-    if sid not in {c["id"] for c in support_catalog()["cards"]}:
-        raise OpError("Not a support card in this region's master.")
-    entry = T.inject_friend_support_card(viewer, sid, level=opt_int(args, "level", 1, 50),
-                                         limit_break_count=opt_int(args, "lb", 0, 4),
-                                         name=str(args.get("name") or "Friend"))
-    return {"name": entry.get("name")}
+    from app import player_profiles as profiles, social
+    target = str(args.get("viewer_id") or "")
+    if target == str(viewer) or not profiles.complete(target):
+        raise OpError("Select another complete profile.")
+    profiles.ensure(viewer)
+    social.follow(viewer, target)
+    social.follow(target, viewer)
+    return {"viewer_id": target}
 
 
-@op("friends.remove", label="Remove friend cards")
+@op("friends.remove")
 def friends_remove(viewer, args):
-    full_state = load(viewer)
-    lst = full_state.get(T.FRIEND_SUPPORT_INJECT_KEY) or []
-    drop = set(ids_arg(args, "indexes"))
-    full_state[T.FRIEND_SUPPORT_INJECT_KEY] = [f for i, f in enumerate(lst) if i not in drop]
-    save(viewer, full_state)
-    return {"removed": len(lst) - len(full_state[T.FRIEND_SUPPORT_INJECT_KEY])}
+    from app import social
+    target = str(args.get("viewer_id") or "")
+    social.unfollow(viewer, target)
+    social.unfollow(target, viewer)
+    return {"removed": 1}
+
+
+@op("friends.inventory")
+def friends_inventory(viewer, args):
+    from app import player_profiles as profiles, state
+    target = str(args.get("viewer_id") or "")
+    if not profiles.complete(target):
+        raise OpError("Unknown profile.")
+    st = state.get_state(target)
+    return {"supports": st.get("support_card_collection") or [],
+            "veterans": [{"id": r["trained_chara_id"], "card_id": r.get("card_id"), "rank_score": r.get("rank_score")}
+                         for r in st.get("legacy_roster") or [] if r.get("trained_chara_id")]}
+
+
+@op("friends.feature")
+def friends_feature(viewer, args):
+    from app import player_profiles as profiles, social, state, accounts
+    from app.handlers import directory, load as player_load
+    target = str(args.get("viewer_id") or "")
+    if target == str(viewer) or target not in social.following(viewer) or not profiles.complete(target):
+        raise OpError("Select a real friend.")
+    with accounts.viewer_lock(target):
+        st = state.get_state(target)
+        data = player_load.get_or_seed_data(st, target)
+        info = data["user_info"]
+        if args.get("support_card_id") is not None:
+            cid = int(args["support_card_id"])
+            if not profiles.owned_support(target, cid):
+                raise OpError("Card is not owned by this profile.")
+            info["support_card_id"] = cid
+            if isinstance(info.get("support_card_id_array"), list):
+                slots = info["support_card_id_array"]
+                info["support_card_id_array"] = [cid] + [0 if x == cid else x for x in slots[1:]]
+        if args.get("veteran") is not None:
+            tid = int(args["veteran"])
+            if not any(r.get("trained_chara_id") == tid for r in st.get("legacy_roster") or []):
+                raise OpError("Veteran is not owned by this profile.")
+            st[directory.PARTNER_KEY] = tid
+            info["partner_chara_id"] = tid
+            if isinstance(info.get("partner_chara_id_array"), list):
+                slots = info["partner_chara_id_array"]
+                info["partner_chara_id_array"] = [tid] + [0 if x == tid else x for x in slots[1:]]
+        directory.publish(target, st)
+        state.save_state(target, st)
+    if args.get("support_card_id") is not None:
+        profiles.clear_preferences(target)
+    return {"ok": True}
 
 
 __all__ = ["TIME_FORMAT"]

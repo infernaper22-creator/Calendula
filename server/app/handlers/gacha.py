@@ -759,7 +759,15 @@ def handle_exec(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     full_state = state_store.get_state(viewer_id) or {}
     gacha_id = payload.get("gacha_id") or 30110
-    draw_num = int(payload.get("draw_num") or 1)
+    try:
+        draw_num = int(payload.get("draw_num", 1))
+    except (TypeError, ValueError, OverflowError):
+        return refuse(ResultCode.PARAM_ERROR)
+    if draw_num not in (1, 10):
+        return refuse(ResultCode.PARAM_ERROR)
+    visible_ids = _visible_gacha_ids()
+    if visible_ids is not None and int(gacha_id) not in visible_ids:
+        return refuse(ResultCode.GACHA_NOT_IN_TERM)
     banner = _banner(gacha_id)
     if not banner or (banner.get("odds_on") is False
                       and ((visible_ids := _visible_gacha_ids()) is None or int(gacha_id) not in visible_ids)):

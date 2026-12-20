@@ -212,6 +212,8 @@ def handle_change_support_card(payload: dict) -> dict:
     user_info = user_profile._load_data(full_state, viewer_id).setdefault("user_info", {})
     user_info["support_card_id_array"] = picks
     user_info["support_card_id"] = picks[0]
+    from ... import player_profiles
+    player_profiles.clear_preferences(viewer_id)
     return user_profile._save_and_republish(viewer_id, full_state, user_info)
 
 

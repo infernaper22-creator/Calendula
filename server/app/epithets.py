@@ -1076,9 +1076,19 @@ def _training_level(career_data: dict, key: str) -> int:
 
 # ----------------------------------------------------------- awarding ------
 
+def _independent_only(tree) -> bool:
+    parts = list(_walk(tree))
+    return (any(isinstance(p, ec.Predicate) and p.kind == "independent_training" for p in parts)
+            and all(isinstance(p, ec.Predicate) and p.kind in ("independent_training", "career_complete")
+                    for p in parts))
+
+
 def earned_ids(facts: dict) -> list:
     """Nickname ids whose parsed condition evaluates true against `facts`."""
-    return [nid for nid, _name, _cond, tree in catalogue() if tree.evaluate(facts)]
+    independent = bool(facts.get("independent_training"))
+    return [nid for nid, _name, _cond, tree in catalogue()
+            if (not independent or _independent_only(tree))
+            and tree.evaluate(facts)]
 
 
 def all_owned_ids(full_state: dict) -> list:

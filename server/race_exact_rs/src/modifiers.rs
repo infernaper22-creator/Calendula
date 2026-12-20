@@ -31,5 +31,13 @@ impl Modifiers {
         self.entries.retain(|m|!(m.index==index && m.once));value
     }
     pub fn stop(&mut self,owner:u64) {self.entries.retain(|m|m.owner!=owner || m.remaining.is_some());}
+    /// Sum only effects that this stop actually removes. Independently timed
+    /// effects keep their receiver lifetime and must not also be committed.
+    pub fn stop_and_sum(&mut self,owner:u64,accept:impl Fn(&Modifier)->bool)->f32 {
+        let value=self.entries.iter().filter(|m|m.owner==owner && m.remaining.is_none() && accept(m))
+            .map(|m|m.value).sum::<f32>();
+        self.stop(owner);
+        value
+    }
     pub fn has(&self,index:usize)->bool {self.entries.iter().any(|m|m.index==index)}
 }

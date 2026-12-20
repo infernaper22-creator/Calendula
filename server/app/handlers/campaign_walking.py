@@ -101,7 +101,7 @@ def _now() -> str:
 
 # --------------------------------------------------------------- master.mdb
 
-@functools.lru_cache(maxsize=1)
+@master_data.context_cache(maxsize=16)
 def _all_data_rows() -> tuple:
     return tuple(master_data.query("SELECT * FROM campaign_walking_data"))
 
@@ -132,6 +132,8 @@ def _active_row(now_ts: int):
             (selected_id,))
         return row if camp and camp["start_time"] <= now_ts <= camp["end_time"] else None
 
+    if server_config.get("event_overwrite_all", False):
+        return None
     for row in rows.values():
         camp = master_data.query_one(
             "SELECT start_time, end_time FROM campaign_data WHERE campaign_id=?",

@@ -8,3 +8,5 @@ Pillow
 UnityPy==1.25.4
 apsw-sqlite3mc==3.53.4.0
 tzdata
+# Offline Python race analysis utilities (race_exact/f32.py, geometry.py)
+numpy

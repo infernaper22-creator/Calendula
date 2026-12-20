@@ -453,7 +453,7 @@ def meek_duel_offered(turn, unlocked, versus_level: int = 1, last_duel_turn=None
         return False
     if last_duel_turn is not None and int(turn) <= int(last_duel_turn):
         return False
-    return (int(turn) * 7 + 3) % 5 < 2   # ~40% of her appearances offer a duel
+    return (int(turn) * 7 + 3 + int(turn) // 5) % 5 < 2   # 40%; rotate eligible residues each five turns
 
 
 # Backwards-compatible name used by the check_event duel trigger: the facility to
@@ -547,6 +547,7 @@ def apply_versus_state(data: dict, turn, unlocked, versus_level: int = 1, last_d
             rows.append({"target_id": tid, "chara_id": cid,
                          "member_state": 1 if tid == 2001 else 0})
         uds0["evaluation_info_array"] = rows
+        uds0["versus_level"] = versus_level
     if not _has_meek(unlocked):
         _reconcile_npc_appearance(data, unlocked)
         return None
@@ -799,7 +800,8 @@ def remove_condition(chara_info: dict, cond_id: int) -> None:
 # and the "Racing Spirit: <stat>" skill hint. Lose: stat +5, +15 SP. Then
 # versus_level increments. Decoded from the real capture (UmaDumpy 145320).
 DUEL_EVENT_ID = 102001
-_DUEL_STORY_ID = 400001418
+_DUEL_STORY_ID = 400001043
+_DUEL_SHORT_STORY_ID = 400001418
 DUEL_CTX_KEY = "active_duel"          # on full_state: {facility, versus_level, stat_options}
 VERSUS_LEVEL_KEY = "versus_level"     # on full_state
 
@@ -837,7 +839,7 @@ def duel_stat_options(versus_level: int) -> list:
 
 
 def duel_event_entry(stat_options: list, chara_info: dict | None = None,
-                     versus_level: int = 1) -> dict:
+                     versus_level: int = 1, short_cut_state: int = 0) -> dict:
     """The duel's unchecked_event_array entry (3 stat choices). chara_id is 0 --
     it's a scenario event, NOT a character event (verified against the real
     capture; chara_id 2001 made the choices non-selectable). The client commits a
@@ -850,16 +852,13 @@ def duel_event_entry(stat_options: list, chara_info: dict | None = None,
         return duel_icon(chara_info, s, versus_level) if chara_info else 2
 
     return {
-        "event_id": DUEL_EVENT_ID, "chara_id": 0, "story_id": _DUEL_STORY_ID,
+        "event_id": DUEL_EVENT_ID, "chara_id": 0, "story_id": _DUEL_SHORT_STORY_ID if short_cut_state == 1 else _DUEL_STORY_ID,
         "play_timing": 6,
         "event_contents_info": {
             "support_card_id": 0, "show_clear": 0, "show_clear_sort_id": 0,
-            # select_index carries the stat too (== gain_select_id_index): the
-            # client returns the chosen option's select_index as choice_number, so
-            # all three MUST differ or every pick collapses to one stat (all
-            # select_index=1 made every choice resolve to speed).
+            # Narrative branch and reward choice are separate wire fields.
             "choice_array": [
-                {"select_index": s, "receive_item_id": 0, "target_race_id": 0,
+                {"select_index": 1, "receive_item_id": 0, "target_race_id": 0,
                  "gain_select_id_index": s, "select_icon": icon(s)}
                 for s in stat_options
             ],
@@ -955,13 +954,23 @@ def _duel_gains(stat_index: int, won: bool, stat_up: int | None = None) -> list:
     ]
 
 
-def duel_preview(stat_options: list) -> list:
+def duel_stat_reward(versus_level: int, won: bool) -> int:
+    """Verified LV1/2; retain previous preview midpoints for LV3+."""
+    if versus_level == 1:
+        return 10 if won else 5
+    if versus_level == 2:
+        return 12 if won else 5
+    # Estimated intermediate levels; preserve captured levels 1 and 2.
+    return {3: (17, 8), 4: (21, 12), 5: (25, 15)}[min(5, max(3, versus_level))][0 if won else 1]
+
+
+def duel_preview(stat_options: list, versus_level: int = 1) -> list:
     """choice_reward_array shown when the duel event appears: each option's win
     and lose gains (the client displays both branches)."""
     arr = []
     for s in stat_options:
-        arr.append({"select_index": s, "gain_param_array": _duel_gains(s, won=True)})
-        arr.append({"select_index": s, "gain_param_array": _duel_gains(s, won=False)})
+        arr.append({"select_index": s, "gain_param_array": _duel_gains(s, won=True, stat_up=duel_stat_reward(versus_level, True))})
+        arr.append({"select_index": s, "gain_param_array": _duel_gains(s, won=False, stat_up=duel_stat_reward(versus_level, False))})
     return arr
 
 
@@ -973,8 +982,8 @@ def resolve_duel(chara_info: dict, stat_index: int, versus_level: int) -> dict:
         stat_index = 1
     key = _STAT_IDX_TO_KEY[stat_index]
     won = _duel_won(chara_info, stat_index, versus_level)
-    # Roll the amount FIRST so the reward screen shows what actually landed.
-    stat_up = random.randint(*(_DUEL_WIN_STAT_RANGE if won else _DUEL_LOSE_STAT_RANGE))
+    # Use the same deterministic reward as the preview.
+    stat_up = duel_stat_reward(versus_level, won)
     sp_up = _DUEL_WIN_SP if won else _DUEL_LOSE_SP
     gains = _duel_gains(stat_index, won, stat_up)
     cap_key = "max_wiz" if key == "wiz" else f"max_{key}"
@@ -982,8 +991,11 @@ def resolve_duel(chara_info: dict, stat_index: int, versus_level: int) -> dict:
         chara_info[cap_key] = chara_info.get(cap_key, 1200) + 4
         _skill_id, group_id = _RACING_SPIRIT[stat_index]
         tips = chara_info.setdefault("skill_tips_array", [])
-        if not any(t.get("group_id") == group_id for t in tips):
+        existing = next((t for t in tips if t.get("group_id") == group_id and t.get("rarity") == 1), None)
+        if existing is None:
             tips.append({"group_id": group_id, "rarity": 1, "level": 1})
+        else:
+            existing["level"] = min(5, int(existing.get("level", 0)) + 1)
     chara_info[key] = min(chara_info.get(key, 0) + stat_up, chara_info.get(cap_key, 9999))
     chara_info["skill_point"] = chara_info.get("skill_point", 0) + sp_up
     return {"won": won, "choice_reward_array": [{"select_index": stat_index, "gain_param_array": gains}]}

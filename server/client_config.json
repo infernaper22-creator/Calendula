@@ -1,6 +1,6 @@
 {
   "servertime": "now",
-  "resource_version": "10008900",
+  "resource_version": "10009000",
   "scenario_ids": [
     1,
     2,
@@ -42,10 +42,40 @@
   "legend_race_force": false,
   "story_event_force": true,
   "transfer_event_force": true,
-  "limited_exchange_force": true,
-  "transfer_event_id": 14,
-  "limited_exchange_id": 5,
-  "story_event_id": 1023,
-  "campaign_walking_id": 279,
-  "campaign_walking_force": true
+  "limited_exchange_force": false,
+  "campaign_walking_force": true,
+  "misc_campaign_force": true,
+  "story_event_id": 1003,
+  "transfer_event_id": 3,
+  "misc_campaign_ids": [
+    64,
+    123,
+    253,
+    262,
+    275
+  ],
+  "campaign_walking_id": 226,
+  "event_overwrite_all": true,
+  "special_events": {
+    "anniversary_id": null,
+    "anniversary_disabled": true,
+    "anniversary_start": null,
+    "login_id": null,
+    "login_start": null,
+    "login_disabled_types": [
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "trainer_notes_experiment": "ab",
+  "trainer_notes_diagnostics": true,
+  "misc_campaign_manual": true,
+  "misc_campaign_options": {
+    "reward_multiplier": 3,
+    "race_ids": [
+      624
+    ]
+  }
 }

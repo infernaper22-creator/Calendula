@@ -10,7 +10,7 @@ import { umasWin } from "./umas.js";
 import { legacyWin } from "./legacy.js";
 import { careerWin } from "./career.js";
 import { itemsWin } from "./items.js";
-import { moreWin } from "./more.js";
+import { friendsWin } from "./friends.js";
 import { historyWin } from "./history.js";
 import { tuningWin } from "./tuning.js";
 import { racesWin } from "./races.js";
@@ -55,7 +55,7 @@ export const WINDOWS = {
   gacha: gachaWin,
   events: eventsWin,
   items: itemsWin,
-  more: moreWin,
+  more: friendsWin,
   history: historyWin,
   errors: errorsWin,
 };

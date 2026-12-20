@@ -324,6 +324,21 @@ def handle_support_card_ranking(payload: dict) -> dict:
 
 # ========================================================== profile stats ===
 
+def good_ending_chara_ids(full_state: dict) -> set[int]:
+    """Unique characters with the canonical 111 Good Ending unlocked.
+
+    Career graduates include failed/normal endings. The event gallery is
+    the account-lifetime record of unlocked scenes, including retired horses.
+    Do not infer a Good Ending from roster membership, rank or outfit.
+    """
+    from .. import event_gallery
+    unlocked = full_state.get(event_gallery.STATE_KEY) or {}
+    return {int(r["card_chara_id"]) for r in master_data.query(
+        "SELECT DISTINCT story_id,card_chara_id FROM single_mode_story_data "
+        "WHERE card_chara_id>0 AND ending_type=1")
+        if str(r["story_id"]) in unlocked}
+
+
 @registry.endpoint("user/get_profile_info")
 def handle_get_profile_info(payload: dict) -> dict:
     """-> {voice_num, act_num, good_end_num, team_stadium_win_count,
@@ -343,6 +358,7 @@ def handle_get_profile_info(payload: dict) -> dict:
     the counts are taken."""
     from . import collection, directory, note_archive, trained_chara
     viewer_id = payload["viewer_id"]
+    roster = trained_chara._get_or_seed_roster(viewer_id) or []
     full_state = state_store.get_state(viewer_id) or {}
 
     # Fold in what the client is reporting as newly seen on the way in -- the
@@ -353,7 +369,6 @@ def handle_get_profile_info(payload: dict) -> dict:
     note_archive._absorb_sync(note, payload, full_state)
     state_store.save_state(viewer_id, full_state)
 
-    roster = trained_chara._get_or_seed_roster(viewer_id) or []
     genuine = [c for c in roster
                if trained_chara.PLAYER_CAREER_ID_BASE
                <= (c.get("trained_chara_id") or 0) < trained_chara.INJECT_ID_BASE]
@@ -366,12 +381,10 @@ def handle_get_profile_info(payload: dict) -> dict:
         # "act" is the support-card collection -- note_archive._score_summary
         # scores it off exactly this list.
         "act_num": len(full_state.get(collection.SUPPORT_CARD_KEY) or []),
-        # A "good end" is a career that reached the end rather than being given
-        # up, which is precisely what earns a roster entry in the first place.
-        "good_end_num": len(genuine),
+        "good_end_num": len(good_ending_chara_ids(full_state)),
         "team_stadium_win_count": card.get("team_stadium_win_count") or 0,
         "single_mode_play_count": len(genuine),
-        "rank_score": card.get("rank_score") or 0,
+        "rank_score": note_archive.current_archive_score(full_state, roster),
         # The three per-source EVENT tallies have no honest source on this
         # server. Career events are tracked per-career (event_engine's
         # FIRED_EVENTS_KEY) and deliberately cleared at the start of every run --

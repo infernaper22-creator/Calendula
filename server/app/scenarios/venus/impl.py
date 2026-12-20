@@ -257,13 +257,6 @@ def add_fragment(full_state: dict, sid: int, count: int = 1) -> int:
     a stat type is a level point for its facility (§6)."""
     st = state(full_state)
     landed = 0
-    requested = int(count)
-    free_before = sum(1 for n in M.FRAGMENT_SLOTS if not slot(st, n))
-
-    log.info(
-        "venus DEBUG add_fragment: requested=%s sid=%s free_before=%s held_before=%s",
-        requested, sid, free_before, fragments_held(st)
-    )
     for _ in range(int(count)):
         free = next((n for n in M.FRAGMENT_SLOTS if not slot(st, n)), None)
         if free is None:
@@ -277,13 +270,8 @@ def add_fragment(full_state: dict, sid: int, count: int = 1) -> int:
         for target in (9, 10, 11, 12, 13, 14, 15):
             _fuse(full_state, st, target)
     if landed:
-        log.info("venus: +%s fragment %s -> %s held%s", landed, sid, fragments_held(st),
+        log.debug("venus: +%s fragment %s -> %s held%s", landed, sid, fragments_held(st),
                  " (wisdom ready)" if wisdom_ready(st) else "")
-    log.info(
-        "venus DEBUG add_fragment result: requested=%s landed=%s free_after=%s",
-        requested, landed,
-        sum(1 for n in M.FRAGMENT_SLOTS if not slot(st, n))
-    )   
     return landed
 
 
@@ -318,12 +306,6 @@ def roll_offers(full_state: dict, chara_info: dict, turn: int, home_commands) ->
     if not offers_blocked(st, turn):
         rng = rng_for(full_state, "offer", turn)
         seven = fragments_held(st) >= 7
-        print(
-            "[GM OFFER LIMIT DEBUG]",
-            "turn=", turn,
-            "held=", fragments_held(st),
-            "seven=", seven
-        )
         camp = int(turn) in SUMMER_TURNS
         goal = _is_goal_turn(chara_info, turn)
         all_friend = wisdom_on(st, turn, M.BYERLEY)
@@ -341,37 +323,19 @@ def roll_offers(full_state: dict, chara_info: dict, turn: int, home_commands) ->
             partners = trainings[cid].get("training_partner_array") or ()
             served = int(trainings[cid].get("command_id") or cid)
             boost = formula.is_friendship_training(chara_info, served, partners, all_friend)
-            if 30137 in formula.RF.deck(chara_info).values():
-                print(
-                    "[GM 30137 DEBUG]",
-                    "command_id=", cid,
-                    "served=", served,
-                    "partners=", partners,
-                    "passion=", M.PURE_PASSION in set(
-                        chara_info.get("chara_effect_id_array") or ()
-                    ),
-                    "cards=", [
-                        (sid, bond, formula.RF.card_meta(sid))
-                        for sid, bond in formula.RF.facility_cards(chara_info, partners)
-                    ],
-                    "boost=", boost,
-                )
             if boost and cid == 106:
                 boost = rng.random() < WIT_BOOST_CHANCE
-            print(
-                "[GM OFFER RESULT]",
-                "turn=", turn,
-                "command=", cid,
-                "boost=", boost,
-                "seven=", seven,
-                "final_count=", 2 if boost and not seven else 1
-            )
             rows.append([1, cid, M.spirit_id(goddess, type_), int(boost and not seven)])
         if not camp or only_enabled:
+            # Global community rule: non-training commands have distinct colors.
+            # Keep JP capture-fitted behavior and cached offers unchanged.
+            colors = list(M.GODDESSES)
+            if only_enabled:
+                rng.shuffle(colors)
             for ctype, cid in ((3, 0), (4, 401), (7, 701)):
                 if only_enabled and not ((ctype, cid) in enabled or (ctype == 3 and any(t == 3 for t, _ in enabled))):
                     continue
-                goddess = rng.choice(M.GODDESSES)
+                goddess = colors.pop() if only_enabled else rng.choice(M.GODDESSES)
                 type_ = _roll_type(rng, cid, ctype)
                 boost = rng.random() < BOOST_CHANCE.get(ctype, 0)
                 if ctype == 4 and goal:
@@ -472,8 +436,8 @@ def use_wisdom(full_state: dict, chara_info: dict, turn: int) -> int:
     """spirit_use (§3.5): the wisdom's goddess levels up, her one-turn effect
     starts, and Darley's immediate energy +50 / mood to max lands."""
     st = state(full_state)
-    if not wisdom_ready(st):
-        raise Refused("no wisdom to use")
+    if not wisdom_ready(st) or int(st.get("cleared_turn") or 0) or int((st.get("active") or {}).get("turn") or 0) == int(turn):
+        raise Refused("no unused wisdom to use")
     goddess = slot(st, M.WISDOM_SLOT)[0]
     st["levels"][str(goddess)] = min(5, level(st, goddess) + 1)
     group = M.wisdom_group(goddess)
@@ -813,6 +777,10 @@ def style_hints(chara_info: dict, running_style: int, n: int, rng: random.Random
         "AND (condition_1 LIKE ? OR condition_2 LIKE ?)",
         (f"%running_style=={style}%", f"%running_style=={style}%"))
     pool = sorted(int(r["id"]) for r in rows)
+    if on_global():
+        owned = {int(x.get("skill_id") or 0) for x in chara_info.get("skill_array") or ()}
+        capped = {(int(x.get("group_id") or 0), int(x.get("rarity") or 0)) for x in chara_info.get("skill_tips_array") or () if int(x.get("level") or 0) >= 5}
+        pool = [sid for sid in pool if sid not in owned and master_data.skill_tip_key(sid) not in capped]
     rng.shuffle(pool)
     return pool[:n]
 

@@ -86,7 +86,7 @@ from . import registry, shop
 STATE_KEY = "limited_shop_state"
 
 
-@functools.lru_cache(maxsize=1)
+@master_data.context_cache(maxsize=16)
 def _all_rows() -> tuple:
     if not master_data.has_table("limited_exchange"):
         return ()        # not in this client's master (JP has no limited exchange)
@@ -101,6 +101,8 @@ def _active_row(now_ts: int):
         row = next((r for r in _all_rows() if r["id"] == selected), None)
         if row and (config.get("limited_exchange_force", False) or row["start_date"] <= now_ts <= row["end_date"]):
             return row
+        return None
+    if config.get("event_overwrite_all", False):
         return None
     for row in _all_rows():
         if row["start_date"] <= now_ts <= row["end_date"]:
@@ -166,7 +168,18 @@ def _campaign(now_ts: int) -> dict | None:
                        for r in _slot_rewards(_slot_group_id(row["odds_id"], slot))]
             disp = _GLOBAL_DISP_ORDER_7.get(slot, slot) if lineup == 7 else slot
             slots.append((disp, rewards))
-        return {"id": row["id"], "end_date": row["end_date"],
+        end_date = int(row["end_date"])
+        if config.get("limited_exchange_force", False) and config.get("limited_exchange_id") == row["id"]:
+            from .. import custom_support
+            manifest = custom_support.manifest() or {}
+            override = next((x for x in manifest.get("event_window_overrides", [])
+                             if x["kind"] == "limited" and x["id"] == row["id"]), None)
+            if override:
+                end_date = custom_support._date_epoch(override["end_date"], "End date", True)
+            # Never advertise a historical close_time in a forced campaign.
+            if end_date < now_ts:
+                end_date = now_ts + max(86400, int(row["end_date"]) - int(row["start_date"]))
+        return {"id": row["id"], "end_date": end_date,
                 "open_value": row["open_value"] or 0,
                 "odds": {ctx: (row[o] or 0, row[c] or 0)
                          for ctx, (o, c) in _CONTEXT_ODDS_COLUMN.items()},
@@ -377,6 +390,8 @@ def buy(full_state: dict, exchange_id: int, open_count: int, count: int,
         return False
     shop._grant(full_state, row, count, summary)
     good["exchange_count"] = bought + count
+    # Lifetime count; never infer past purchases from expired shop stock.
+    full_state["daily_sale_purchase_count"] = int(full_state.get("daily_sale_purchase_count") or 0) + count
     return True
 
 

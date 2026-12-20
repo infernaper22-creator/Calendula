@@ -21,7 +21,7 @@ import logging
 import os
 import time
 
-from . import accounts
+from . import accounts, idle_jobs
 from . import concerts
 from . import config
 from . import event_gallery
@@ -41,12 +41,6 @@ log = logging.getLogger("uma-server")
 # Feature modules self-register their endpoints (handlers/registry.py) so new
 # features never edit this file. Loaded once at import.
 registry.autoload()
-
-# TEMP DEBUG: monotonic request counter for naming dumped response snapshots.
-import itertools as _itertools
-_seq_counter = _itertools.count(1)
-def _request_seq() -> str:
-    return f"{next(_seq_counter):04d}"
 
 # GallopResultCode.SESSION_ERROR (dump.cs) -- the real client's own constant
 # for "your session/sid is invalid", distinct from PARAM_ERROR (205, every
@@ -272,14 +266,6 @@ def _newest_capture(endpoint: str):
     return max(pairs, key=lambda p: p.ts).response if pairs else None
 
 
-# Endpoints that fell through to the no-op success this process run. The
-# request logger below dumps each one's REQUEST payload exactly once, so a
-# blank/hanging screen can be traced to its endpoint by opening it once --
-# no proxy, no client mod.
-_UNHANDLED_SEEN: set[str] = set()
-_UNHANDLED_DUMPED: set[str] = set()
-
-
 def _fallback_response(endpoint: str) -> dict:
     if endpoint in _REPLAY_FILE:
         resp = _file_capture(endpoint)
@@ -299,7 +285,6 @@ def _fallback_response(endpoint: str) -> dict:
         log.info("fixture replay for %s (no handler / no exact match)", endpoint)
         return pair.response
     log.warning("no handler/fixture for %s -- returning no-op success", endpoint)
-    _UNHANDLED_SEEN.add(endpoint)
     return NOOP_SUCCESS
 
 
@@ -477,7 +462,17 @@ def _apply_version_compat(endpoint: str, response: dict) -> dict:
 # handler runs (inside the session checks, so the refusal still gets a sid).
 REQUEST_GUARDS: list = []
 
-def handle_decoded(endpoint_path: str, payload: dict, presented_sid: bytes | None) -> dict:
+def handle_decoded(endpoint_path: str, payload: dict, presented_sid: bytes | None,
+                   *, udid_raw: bytes | None = None) -> dict:
+    from . import region, profile_sessions
+    if region.CURRENT_REGION.get() == "global":
+        return profile_sessions.routed(endpoint_path, payload, presented_sid,
+                                       lambda actual: _handle_with_features(endpoint_path, actual, presented_sid),
+                                       udid_raw=udid_raw)
+    return _handle_with_features(endpoint_path, payload, presented_sid)
+
+
+def _handle_with_features(endpoint_path: str, payload: dict, presented_sid: bytes | None) -> dict:
     """The shared game-logic core: decoded request in, patched response dict
     out. On Global, skill evolution rides every career request here."""
     from . import region
@@ -510,20 +505,7 @@ def _handle_decoded(endpoint_path: str, payload: dict, presented_sid: bytes | No
         endpoint = endpoint[len("umamusume/") :]
     viewer_id = payload.get("viewer_id", "unknown")
 
-    # Full payload at DEBUG (noisy -- some endpoints carry huge arrays), just
-    # the endpoint name at INFO. Skip the boilerplate device-profile fields
-    # every request carries so the interesting bits aren't buried.
-    if log.isEnabledFor(logging.DEBUG):
-        _boilerplate = {
-            "device", "device_id", "device_name", "graphics_device_name",
-            "ip_address", "platform_os_version", "carrier", "keychain",
-            "locale", "button_info", "dmm_viewer_id", "dmm_onetime_token",
-            "steam_id", "steam_session_ticket",
-        }
-        interesting = {k: v for k, v in payload.items() if k not in _boilerplate}
-        log.debug("REQUEST %s payload=%s", endpoint, interesting)
-    else:
-        log.info("REQUEST %s", endpoint)
+    log.info("REQUEST %s", endpoint)
 
     # RAW bytes, not hex -- accounts.check_session compares this against an
     # MD5 digest it computes itself (see its docstring for why a hex string
@@ -605,7 +587,7 @@ def _handle_decoded(endpoint_path: str, payload: dict, presented_sid: bytes | No
             # to the client, instead of surfacing as an unlabeled
             # "Connection Error Occurred".
             session_ok = accounts.check_session(
-                viewer_id, presented_sid, enforce=bool(config.get("auth_enforce", False)))
+                viewer_id, presented_sid, enforce=bool(config.get("auth_enforce", False) or idle_jobs.DEFERRED_RESULT.get()))
             if session_ok:
                 accounts.touch(viewer_id, sid)
             else:
@@ -635,6 +617,8 @@ def _handle_decoded(endpoint_path: str, payload: dict, presented_sid: bytes | No
             response = refuse(maintenance_code)
         elif not custom_ok:
             response = refuse()
+        elif (idle_guard := idle_jobs.guard(endpoint, payload)) is not None:
+            response = idle_guard
         elif (guarded := next((r for g in REQUEST_GUARDS
                                if (r := g(endpoint, payload)) is not None), None)) is not None:
             response = guarded
@@ -692,90 +676,6 @@ def _handle_decoded(endpoint_path: str, payload: dict, presented_sid: bytes | No
     if result_code not in (None, ResultCode.RESULT_CODE_OK):
         log.info("RESULT %s -> %s %s", endpoint, result_code, describe(result_code))
 
-    # TEMP DEBUG: dump single_mode training-screen responses so we can diff the
-    # exact response that crashes the client against a known-good capture.
-    if endpoint.startswith("single_mode") and ("check_event" in endpoint or "exec_command" in endpoint or "get_choice_reward" in endpoint or "load" in endpoint):
-        try:
-            import json as _json, os as _os
-            _dbg = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.dirname(__file__))), "debug_responses")
-            _os.makedirs(_dbg, exist_ok=True)
-            _d = (response or {}).get("data", {})
-            _ci = _d.get("chara_info", {}) if isinstance(_d, dict) else {}
-            _hi = _d.get("home_info", {}) if isinstance(_d, dict) else {}
-            _smlc = _d.get("single_mode_load_common", {}) if isinstance(_d, dict) else {}
-            _boiler = {"device", "device_id", "device_name", "graphics_device_name",
-                       "ip_address", "platform_os_version", "carrier", "keychain", "locale",
-                       "button_info", "dmm_viewer_id", "dmm_onetime_token", "steam_id",
-                       "steam_session_ticket", "viewer_id"}
-            _snap = {
-                "endpoint": endpoint,
-                "req_full": {k: v for k, v in payload.items() if k not in _boiler},
-                "req": {k: payload.get(k) for k in ("current_turn", "command_id", "event_id", "choice_number")},
-                "turn": _ci.get("turn"),
-                "playing_state": _ci.get("playing_state"),
-                "state": _ci.get("state"),
-                "race_program_id": _ci.get("race_program_id"),
-                "stats": {s: _ci.get(s) for s in ("speed", "stamina", "power", "guts", "wiz", "skill_point")} if _ci else None,
-                "data_top_level_keys": sorted(_d.keys()) if isinstance(_d, dict) else None,
-                "has_team_data_set": "team_data_set" in _d if isinstance(_d, dict) else None,
-                "chara_info_full": _ci,
-                "home_info_full": _hi,
-                "load_common_present": bool(_smlc),
-                "load_common_turn": (_smlc.get("chara_info") or {}).get("turn") if isinstance(_smlc, dict) else None,
-                "load_common_has_team_data_set": "team_data_set" in _smlc if isinstance(_smlc, dict) else None,
-                "resp_choice_reward_array": _d.get("choice_reward_array") if isinstance(_d, dict) else None,
-                "unchecked_event_array": _d.get("unchecked_event_array"),
-            }
-            _fn = _os.path.join(_dbg, f"{_request_seq()}_{endpoint.replace('/', '_')}.json")
-            with open(_fn, "w", encoding="utf-8") as _fh:
-                _json.dump(_snap, _fh, ensure_ascii=False, indent=1)
-        except Exception:
-            pass
-
-    # TEMP DEBUG: endpoints whose REAL request shape is unverified (no genuine
-    # capture -- multi_race_reserve was never captured at all; gain_skills'
-    # one capture has a mislabeled request body, see handle_gain_skills).
-    # Dump the FULL raw request+response verbatim (not the chara_info-focused
-    # summary above) so the first live use confirms the true field names.
-    if ("multi_race_reserve" in endpoint or "gain_skills" in endpoint
-            or "minigame_end" in endpoint or "gacha/exec" in endpoint
-            or "gacha/limit_exchange" in endpoint
-            or "jukebox/" in endpoint
-            or "item/exchange" in endpoint
-            # 2026-09-11 live report: "claiming a present doesn't update until
-            # I restart, at least for carats". Our receive_all body already
-            # matches the real server's capture field-for-field (including
-            # add_fcoin, which IS the live-apply channel -- the real session
-            # calls only present/index afterwards, never a wallet refetch), so
-            # the divergence has to be in what actually goes out. Dump it.
-            or "present/" in endpoint
-            # 2026-09-11: legend_race/* just shipped and its start UI came
-            # back broken. Only legend_race/index was ever captured, so the
-            # other eight are dump.cs shapes -- log the real traffic.
-            or "legend_race/" in endpoint
-            or "training_challenge/" in endpoint
-            # every never-before-seen unhandled endpoint, once per run
-            or (endpoint in _UNHANDLED_SEEN and endpoint not in _UNHANDLED_DUMPED)):
-        _UNHANDLED_DUMPED.add(endpoint)
-        try:
-            import json as _json, os as _os
-            _dbg = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.dirname(__file__))), "debug_responses")
-            _os.makedirs(_dbg, exist_ok=True)
-            _boiler = {"device", "device_id", "device_name", "graphics_device_name",
-                       "ip_address", "platform_os_version", "carrier", "keychain", "locale",
-                       "button_info", "dmm_viewer_id", "dmm_onetime_token", "steam_id",
-                       "steam_session_ticket", "viewer_id"}
-            _snap = {
-                "endpoint": endpoint,
-                "request": {k: v for k, v in payload.items() if k not in _boiler},
-                "response": response,
-            }
-            _fn = _os.path.join(_dbg, f"{_request_seq()}_RAW_{endpoint.replace('/', '_')}.json")
-            with open(_fn, "w", encoding="utf-8") as _fh:
-                _json.dump(_snap, _fh, ensure_ascii=False, indent=1)
-        except Exception:
-            pass
-
     patched = patch_response(response, payload, sid)
     # tool/signup is the ONE endpoint where the response's identity is NOT
     # the request's: the request carries viewer_id=0 (no account exists
@@ -795,4 +695,5 @@ def _handle_decoded(endpoint_path: str, payload: dict, presented_sid: bytes | No
         new_viewer_id = (patched.get("data") or {}).get("viewer_id")
         if new_viewer_id and isinstance(patched.get("data_headers"), dict):
             patched["data_headers"]["viewer_id"] = new_viewer_id
-    return patched
+    from . import trainer_notes_experiment
+    return trainer_notes_experiment.apply(endpoint, patched, _resource_version)

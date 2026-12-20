@@ -181,26 +181,9 @@ def archive_entries(roster: list, full_state: dict | None = None) -> list:
 
 
 def directory_level(full_state: dict, roster: list) -> int:
-    """Archive Level, the same number the Uma Note screen shows.
-
-    note_archive.py already owns this ladder and its scoring, calibrated
-    against three real note/index captures (see its module docstring), so
-    this reads that rather than inventing a second answer: the level stored
-    at the player's last visit to the note, else the level their current
-    account state scores right now (an account that has never opened the note
-    still has a real archive).
-    """
+    """Compute the current Archive level, not the last level seen in Note."""
     from . import note_archive
-    note = full_state.get(note_archive.NOTE_STATE_KEY) or {}
-    stored = note.get("level")
-    if stored:
-        return stored
-    try:
-        summary = note_archive._score_summary(full_state, note, roster)
-        return note_archive._rank_for(note_archive._total_score(summary))
-    except Exception:
-        log.exception("directory: archive level scoring failed")
-        return 1
+    return note_archive._rank_for(note_archive.current_archive_score(full_state, roster))
 
 
 def build_card(viewer_id, full_state: dict | None = None) -> dict | None:
@@ -243,6 +226,8 @@ def build_card(viewer_id, full_state: dict | None = None) -> dict | None:
                      if trained_chara.PLAYER_CAREER_ID_BASE
                      <= (c.get("trained_chara_id") or 0) < trained_chara.INJECT_ID_BASE)
 
+    from . import note_archive
+    archive_score = note_archive.current_archive_score(full_state, roster)
     honor_id = user_info.get("honor_id") or _DEFAULT_HONOR_ID
     card = {
         "version": CARD_VERSION,
@@ -266,7 +251,7 @@ def build_card(viewer_id, full_state: dict | None = None) -> dict | None:
         "partner_chara_id": user_info.get("partner_chara_id") or 0,
         "comment": user_info.get("comment") or "",
         "fan": user_info.get("fan") or 0,
-        "rank_score": user_info.get("rank_score") or 0,
+        "rank_score": archive_score,
         # This server keeps no CUMULATIVE Team Trials win counter --
         # team_stadium_state tracks consecutive_win_count (reset every day by
         # design) and evaluation points, but never a lifetime total. Serving 0
@@ -278,7 +263,7 @@ def build_card(viewer_id, full_state: dict | None = None) -> dict | None:
         "team_evaluation_point": ts_state.get("team_evaluation_point")
         or user_info.get("best_team_evaluation_point") or 0,
         "best_team_evaluation_point": user_info.get("best_team_evaluation_point") or 0,
-        "directory_level": directory_level(full_state, roster),
+        "directory_level": note_archive._rank_for(archive_score),
     }
     if lead is not None:
         card["support_card_id"] = lead.get("support_card_id") or card["support_card_id"]
@@ -365,7 +350,10 @@ def cards_for(viewer_ids) -> dict:
         return {}
     found = state_store.all_states_for_key(DIRECTORY_KEY, ids)
     out = {}
+    from .. import player_profiles
     for vid in ids:
+        if not player_profiles.complete(vid):
+            continue
         card = found.get(vid)
         if not isinstance(card, dict) or card.get("version") != CARD_VERSION:
             try:
@@ -390,8 +378,9 @@ def all_cards(exclude=None) -> dict:
     """
     cards = state_store.all_states_for_key(DIRECTORY_KEY)
     me = str(exclude) if exclude is not None else None
+    from .. import player_profiles
     return {vid: c for vid, c in cards.items()
-            if vid != me and isinstance(c, dict) and c.get("version") == CARD_VERSION}
+            if player_profiles.complete(vid) and vid != me and isinstance(c, dict) and c.get("version") == CARD_VERSION}
 
 
 def summary(viewer_id, viewer_card: dict, friend_state: int = 0) -> dict:

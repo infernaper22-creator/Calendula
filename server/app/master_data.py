@@ -9,6 +9,7 @@ import functools
 import logging
 import os
 import sqlite3
+import threading
 from pathlib import Path
 
 
@@ -104,7 +105,7 @@ _EN_TEXT_CANDIDATES = [
     if p
 ]
 
-_conn: sqlite3.Connection | None = None
+_connections = threading.local()
 
 
 def _overlay_english_text(conn: sqlite3.Connection) -> None:
@@ -124,16 +125,24 @@ def _overlay_english_text(conn: sqlite3.Connection) -> None:
 
 
 def get_connection() -> sqlite3.Connection:
-    global _conn
-    if _conn is None:
-        # uri=True + mode=ro: fail fast on a locked/missing file rather than
-        # silently creating an empty db at the wrong path.
+    # SQLite's statement cache and cursors must not be shared across HTTP
+    # and simulation threads (concurrent fetches can corrupt query results).
+    conn = getattr(_connections, "conn", None)
+    if conn is None:
         uri = f"file:{MASTER_MDB_PATH.as_posix()}?mode=ro"
-        _conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
-        _conn.row_factory = sqlite3.Row
+        conn = sqlite3.connect(uri, uri=True)
+        conn.row_factory = sqlite3.Row
         if region.PROCESS_REGION == "jp":
-            _overlay_english_text(_conn)
-    return _conn
+            _overlay_english_text(conn)
+        _connections.conn = conn
+    return conn
+
+
+def close_connection():
+    conn = getattr(_connections, "conn", None)
+    if conn is not None:
+        conn.close()
+        del _connections.conn
 
 
 def query(sql: str, params: tuple = ()) -> list[sqlite3.Row]:

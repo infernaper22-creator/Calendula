@@ -318,6 +318,9 @@ def follow(viewer_id, target_id) -> dict:
     me, them = str(viewer_id), str(target_id)
     if me == them:
         raise ValueError("cannot follow yourself")
+    from . import player_profiles
+    if not player_profiles.complete(me) or not player_profiles.complete(them):
+        raise ValueError("Both players must have a complete profile")
     with _lock, _connect() as conn:
         conn.execute(
             "INSERT INTO follow_edge (follower_id, followee_id, create_time, active)"

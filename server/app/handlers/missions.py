@@ -254,11 +254,8 @@ comment in _exec_count_for for exactly what's evaluated):
   are already built, so each needs a counter on the RECEIVING end and nothing
   more. FUTURE.
 
-  UNIMPLEMENTED MINIGAMES/SYSTEMS, no server-side backing at all -- still
-  FUTURE, unchanged: Trainer exams (700001, "Achieve a C/B/A/... rating on N
-  tests" -- a whole new minigame, not just a missing counter) and the Daily
-  Sale shop's purchase count (600037 -- no Daily Sale shop tab exists yet
-  either). Left at 0, not faked.
+  Trainer exams (700001) use exam results; Daily Sale purchases (600037)
+  use the persistent successful purchase count from limited_shop.buy.
 
   RACE-SET / RANK families (2026-08-19 pass, using real master.mdb data --
   see each branch's own comment): CompleteCareerPlayCount's (100004) cv1
@@ -739,6 +736,9 @@ def _exec_count_for(viewer_id, full_state: dict, row) -> int:
     unlike collection.py's chara_list which is a plain state key."""
     ctype = row["condition_type"]
     cval1 = row["condition_value_1"] or 0
+
+    if ctype == 600037:
+        return int(full_state.get("daily_sale_purchase_count") or 0)
 
     if ctype == 700001:
         from .training_challenge import STATE_KEY as EXAMS_KEY

@@ -707,6 +707,7 @@ impl<'a> Simulator<'a> {
             let mut cand=skills.iter().filter(|k|ival(&k.row,"rarity")==rarity && ival(&k.row,"float_ability_time_1")!=-1 &&
                 ival(&k.row,"is_general_skill")==1 && (if opt("RX_SKCD") {k.cooldown<=0.0 && !k.details.iter().any(|d|d.active)} else {k.details.first().is_some_and(|d|d.cooldown<=0.0 && !d.active)}) &&
                 !self.horses[hi].reserved.contains(&k.id)).map(|k|k.id).collect::<Vec<_>>();
+            unique_reservation_candidates(&mut cand);
             if std::env::var("RX_RANDDBG").is_ok() {
                 let st=self.random.peek_doubles(4);
                 eprintln!("RANDACT {} {} {} {} {:?} | {}",self.input.replay_sha,self.time,hi,json!(st),cand,json!(skills.iter().map(|k|json!([k.id,ival(&k.row,"rarity"),ival(&k.row,"float_ability_time_1"),ival(&k.row,"is_general_skill"),k.cooldown,k.enabled,k.details.iter().any(|d|d.active),k.details.iter().map(|d|d.cooldown).collect::<Vec<_>>()])).collect::<Vec<_>>()));
@@ -2320,8 +2321,12 @@ pub fn initial_lane(gate:i32,lane_type:i64,half:bool,lane_max:f32,runners:i32,ou
 /// Global 174ef16df8e466ef h7 at 73.52652 s; JP 0174deaf483d70ef h4 at 17.2 s.
 fn stop_effect(horses:&mut [Horse],uid:u64,fold:bool) {
     for h in horses {
-        if fold {h.self_speed+=h.mods.entries.iter().filter(|m|m.owner==uid && (m.index==23 || (m.index==5 && std::env::var("RX_JP_FOLD5").is_ok_and(|v|v=="1"))) && !m.once).map(|m|m.value).sum::<f32>();}
-        h.mods.stop(uid);
+        if fold {
+            let removed=h.mods.stop_and_sum(uid,|m|(m.index==23 || (m.index==5 && std::env::var("RX_JP_FOLD5").is_ok_and(|v|v=="1"))) && !m.once);
+            h.self_speed+=removed;
+        } else {
+            h.mods.stop(uid);
+        }
     }
 }
 
@@ -2356,6 +2361,21 @@ mod global_skill_tests {
         assert_eq!(take_additional_count(2,0,&mut 0),0);
     }
     #[test]
+    fn duplicate_reservation_candidates_preserve_first_occurrence() {
+        let mut candidates=vec![7,3,7,9,3];
+        unique_reservation_candidates(&mut candidates);
+        assert_eq!(candidates,vec![7,3,9]);
+    }
+    #[test]
+    fn unique_reservation_candidates_preserve_existing_order_and_empty() {
+        let mut candidates=vec![9,1,7];
+        unique_reservation_candidates(&mut candidates);
+        assert_eq!(candidates,vec![9,1,7]);
+        let mut empty=vec![];
+        unique_reservation_candidates(&mut empty);
+        assert!(empty.is_empty());
+    }
+    #[test]
     fn hp_duration_native_strict_boundaries_and_exhaustion() {
         let assets=Assets::load(concat!(env!("CARGO_MANIFEST_DIR"),"/../data/race_param_define_global.json")).unwrap();
         let p=assets.params();
@@ -2367,6 +2387,13 @@ mod global_skill_tests {
         assert_eq!(global_additional_cap(assets.params(),3),2);
         assert_eq!(global_additional_cap(assets.params(),99),0);
     }
+}
+
+// Keep the first occurrence and the existing candidate order. Removing a
+// sampled vector element alone does not prevent duplicate identifiers.
+fn unique_reservation_candidates(candidates:&mut Vec<i32>) {
+    let mut seen=BTreeSet::new();
+    candidates.retain(|id|seen.insert(*id));
 }
 
 // The native additional calculator's budget belongs to the ability instance,

@@ -226,13 +226,10 @@ def _campaign_use_tp(scenario_id: int, now: int) -> int | None:
     effect_type_1 4 = EffectType.SingleUseTP. target_id 0 means every
     scenario; a scenario-specific row wins over the blanket one."""
     try:
-        row = master_data.query_one(
-            "SELECT effect_value_1 FROM campaign_data "
-            "WHERE target_type=1 AND effect_type_1=4 "
-            "  AND (target_id=0 OR target_id=?) "
-            "  AND start_time<=? AND end_time>=? "
-            "ORDER BY target_id DESC, campaign_id DESC LIMIT 1",
-            (int(scenario_id or 0), now, now))
+        from .. import event_schedule
+        rows = [r for r in event_schedule.active_campaign_rows(4, now)
+                if r["target_type"] == 1 and r["target_id"] in (0, int(scenario_id or 0))]
+        row = max(rows, key=lambda r: (r["target_id"], r["campaign_id"]), default=None)
     except Exception:
         log.exception("SingleUseTP campaign lookup failed; using the base cost")
         return None
@@ -262,13 +259,13 @@ def career_tp_cost(start_chara: dict, now: int | None = None) -> int:
     Base 30, replaced outright by an active SingleUseTP campaign (15 during
     the half-TP window), then scaled by whichever 2x boost the player opted
     into on the setup screen. 15 at the floor, 60 at the ceiling."""
-    now = int(now if now is not None else time.time())
+    from .. import patch
+    now = int(now if now is not None else patch._servertime())
     start_chara = start_chara if isinstance(start_chara, dict) else {}
     scenario_id = start_chara.get("scenario_id") or 0
 
     override = config.get("career_tp_cost")
-    base = int(override) if override is not None else (
-        _campaign_use_tp(scenario_id, now) or _base_career_tp())
+    base = _campaign_use_tp(scenario_id, now) or (int(override) if override is not None else _base_career_tp())
 
     ratio = _RATIO_BASE
     story_id = int(start_chara.get("boost_story_event_id") or 0)

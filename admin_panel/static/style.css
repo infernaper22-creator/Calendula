@@ -109,7 +109,7 @@ kbd { font: inherit; font-size: 12px; padding: 1px 6px; border-radius: 6px; bord
 
 /* ------------------------------------------------------------ windows */
 .win {
-  position: absolute; display: flex; flex-direction: column; min-width: 300px; min-height: 180px;
+  position: absolute; display: flex; flex-direction: column; min-width: min(300px, calc(100vw - var(--dock) - 8px)); min-height: min(180px, calc(100vh - 8px));
   background: var(--glass);
   backdrop-filter: blur(30px) saturate(150%);
   border: 1px solid var(--border); border-radius: var(--radius);

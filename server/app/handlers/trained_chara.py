@@ -707,10 +707,11 @@ def _load_starter_trained_chara(viewer_id) -> list[dict]:
     these, not any offset scheme -- see STARTER_ROSTER_SIZE's comment for
     why this was the actual cause of veterans not rendering client-side."""
     global _starter_trained_chara_cache
-    if _starter_trained_chara_cache is None:
-        path = region.seeds_dir() / "starter_trained_chara.json"
+    path = region.seeds_dir() / "starter_trained_chara.json"
+    if _starter_trained_chara_cache is None or getattr(_load_starter_trained_chara, "path", None) != path:
         with open(path, "r", encoding="utf-8") as f:
             _starter_trained_chara_cache = json.load(f)
+        _load_starter_trained_chara.path = path
     template = copy.deepcopy(_starter_trained_chara_cache)
 
     # owner_viewer_id is 0 in EVERY real capture (this template's own, plus
@@ -892,6 +893,12 @@ def _rank_for_score(rank_score: int) -> int:
     if bounds and bounds["hi"] is not None and rank_score > bounds["hi"]:
         return _max_rank_id()
     return 1
+
+
+def _career_grade_for_results(fans, results):
+    wins = sum(r.get("result_rank") == 1 for r in results)
+    row = master_data.query_one("SELECT id FROM single_mode_chara_grade WHERE need_fan_count <= ? AND win_num <= ? AND run_num <= ? ORDER BY id DESC LIMIT 1", (fans, wins, len(results)))
+    return row["id"] if row else 1
 
 
 def _chara_grade_for(fans: int) -> int:
@@ -1098,7 +1105,9 @@ def build_trained_chara_from_career(viewer_id, career_state: dict, start_chara: 
     # ...but if the player actually PICKED parents for this run, the lineage is
     # theirs, not an invented one -- that is what makes successive careers a
     # chain instead of unrelated one-offs (see _real_ancestry).
-    real = _real_ancestry(roster, parent_1, parent_2)
+    rented = (state_store.get_state(viewer_id) or {}).get("career_rented_veteran")
+    ancestry_roster = list(roster) + ([rented] if rented else [])
+    real = _real_ancestry(ancestry_roster, parent_1, parent_2)
     if real:
         ancestry = real
     if factor_info_array:
@@ -1151,7 +1160,7 @@ def build_trained_chara_from_career(viewer_id, career_state: dict, start_chara: 
         # outfit's card (e.g. JP summer Vivlos 109102 -> dress 109130) is not,
         # and an invalid dress soft-locks the Veteran/legacy screens.
         "race_cloth_id": dress_for_card(chara_info.get("card_id"), chara_info.get("chara_id", 0)),
-        "chara_grade": _chara_grade_for(fans),
+        "chara_grade": _career_grade_for_results(fans, race_results),
         "running_style": chara_info.get("race_running_style"),
         "nickname_id": 0,
         "wins": win_count,

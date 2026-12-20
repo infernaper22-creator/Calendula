@@ -150,6 +150,9 @@ def import_(viewer, args):
     data = _parse(args.get("data"))
     if not isinstance(data, dict):
         raise OpError("The file must hold a JSON object of state keys.")
+    from app import idle_jobs
+    if idle_jobs.active(data.get(idle_jobs.KEY)) or idle_jobs.active(state_store.load_lazy_key(viewer, idle_jobs.KEY)):
+        raise OpError("Cannot import an active independent training checkpoint. Finish or abandon the training first.")
     mode = args.get("mode") or "merge"
     full_state = state_store.get_state(viewer)
     if full_state is None:

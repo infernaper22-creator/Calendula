@@ -170,9 +170,9 @@ def _invoke(viewer_id, suffix: str, handler, payload: dict) -> dict:
         response = smt.sync_chara_info(viewer_id, endpoint, response)
         if endpoint.startswith("single_mode"):
             try:
-                from .. import concerts, event_gallery
+                from .. import concerts
                 response = concerts.attach_story_songs(viewer_id, endpoint, response)
-                event_gallery.record_served(viewer_id, response)
+                # Simulated scenes are never viewed: do not unlock Archive events.
             except Exception:
                 log.exception("Independent Training: story/archive hooks failed at %s", endpoint)
         return response
@@ -515,7 +515,12 @@ def _finish_crane_minigame(viewer_id, turn: int) -> dict:
 
 def _drain_events(viewer_id, response: dict, turn: int, start_info: dict | None = None) -> dict:
     """Resolve queued story events through the real check_event handler."""
-    seen: set[tuple[int, int]] = set()
+    # event_id is a wire TYPE/handle, not a globally unique story. Multiple
+    # sequential outings (6000), support events (10002), etc. can legally
+    # reuse it after the first event is consumed, including on one turn.
+    # Keep a fail-closed guard on the actual displayed story/owner/turn,
+    # ignoring presentation details (e.g. play_timing can change on load).
+    seen: set[tuple[int, int, int, int, int]] = set()
     for _ in range(_MAX_EVENT_CHAIN):
         events = _data(response).get("unchecked_event_array") or []
         if not events:
@@ -542,17 +547,25 @@ def _drain_events(viewer_id, response: dict, turn: int, start_info: dict | None 
 
         entry = events[0]
         event_id = int(entry.get("event_id") or 0)
-        key = (event_id, int(turn))
-        if not event_id or key in seen:
-            raise IndependentTrainingError(f"Event chain stalled on event {event_id}")
-        seen.add(key)
         full, _career_state, ci = _career(viewer_id)
+        actual_turn = int(ci.get("turn") or turn)
+        story_id = int(entry.get("story_id") or 0)
+        chara_id = int(entry.get("chara_id") or 0)
+        support_card_id = int((entry.get("event_contents_info") or {}).get("support_card_id") or 0)
+        key = (event_id, story_id, chara_id, support_card_id, actual_turn)
+        if not event_id or key in seen:
+            raise IndependentTrainingError(
+                f"Event chain stalled on event {event_id}, story_id={story_id}, "
+                f"chara_id={chara_id}, support_card_id={support_card_id}, "
+                f"turn={actual_turn}, playing_state={ci.get('playing_state')}, "
+                f"resolved_events={list(seen)}")
+        seen.add(key)
         payload = {
             "viewer_id": viewer_id,
             "event_id": event_id,
             "chara_id": int((ci.get("card_id") or 0) // 100),
             "choice_number": _event_choice(entry, viewer_id, start_info or {}),
-            "current_turn": int(ci.get("turn") or turn),
+            "current_turn": actual_turn,
         }
         response = _invoke(viewer_id, "check_event", smt.handle_ura_check_event, payload)
         if not _response_ok(response):
@@ -843,11 +856,15 @@ def _validate_venus_master() -> None:
             + ", ".join(map(str, missing_groups)))
 
 
-def simulate(viewer_id, start_info: dict) -> dict:
+BENCHMARK_SUPPORTED_SCENARIOS = frozenset((1, 2, 3, 4, 5))
+BENCHMARK_SUPPORTED_REGIONS = frozenset(("global",))
+
+
+def simulate(viewer_id, start_info: dict, *, progress_callback=None) -> dict:
     """Advance a Global Career (scenarios 1-5) using its real scenario handlers."""
     initial_full, _initial_career, initial_ci = _career(viewer_id)
     initial_scenario = int(initial_ci.get("scenario_id") or 0)
-    if initial_scenario not in (1, 2, 3, 4, 5):
+    if initial_scenario not in BENCHMARK_SUPPORTED_SCENARIOS:
         raise IndependentTrainingError(
             f"Independent Training supports Global scenarios 1-5; got scenario {initial_scenario}")
     if initial_scenario == 5:
@@ -863,6 +880,8 @@ def simulate(viewer_id, start_info: dict) -> dict:
 
         ps = int(ci.get("playing_state") or 1)
         turn = int(ci.get("turn") or 1)
+        if progress_callback is not None:
+            progress_callback(turn, actions)
         if scenario_id == 2 and ps in (7, 8, 9):
             response = _run_unity_team_race(viewer_id, turn, start_info)
             actions += 1

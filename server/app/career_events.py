@@ -374,6 +374,8 @@ def emit(full_state: dict, event: Event) -> bool:
     still applies at resolution. Those two were conflated before, which is how
     Grand Live's lesson unlock ended up granting its tokens the instant the turn
     ticked whether or not the cutscene ever played."""
+    if full_state.get("_career_failed_this_response"):
+        return False
     if already_fired(full_state, event.once_key):
         return False
     st = state(full_state)
@@ -827,7 +829,7 @@ def resolve(full_state: dict, chara_info: dict, event_id, choice_number=0,
             log.exception("event %s: resolver %r failed", event_id, ev.resolver)
 
     drop(full_state, event_id)
-    log.info("event %s resolved (choice %s, src=%s) applied=%s%s",
+    log.debug("event %s resolved (choice %s, src=%s) applied=%s%s",
              event_id, choice_number, ev.source, res.applied,
              f" extra={res.extra}" if res.extra else "")
     return res
