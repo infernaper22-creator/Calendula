@@ -40,13 +40,11 @@
   ],
   "legend_race_ids": [],
   "legend_race_force": false,
-  "story_event_force": true,
-  "transfer_event_force": true,
-  "limited_exchange_force": false,
-  "campaign_walking_force": true,
+  "story_event_force": false,
+  "transfer_event_force": false,
+  "limited_exchange_force": true,
+  "campaign_walking_force": false,
   "misc_campaign_force": true,
-  "story_event_id": 1003,
-  "transfer_event_id": 3,
   "misc_campaign_ids": [
     64,
     123,
@@ -54,7 +52,6 @@
     262,
     275
   ],
-  "campaign_walking_id": 279,
   "event_overwrite_all": true,
   "special_events": {
     "anniversary_id": null,
@@ -77,5 +74,6 @@
     "race_ids": [
       624
     ]
-  }
+  },
+  "limited_exchange_id": 2
 }

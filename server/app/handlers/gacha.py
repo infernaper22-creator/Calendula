@@ -32,6 +32,7 @@ import copy
 import functools
 import json
 import logging
+import math
 import os
 import random
 from datetime import datetime
@@ -194,30 +195,33 @@ def _item_match(sel, card) -> bool:
     return cid == sel
 
 
+def _finite_weight(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        weight = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return max(0.0, weight) if math.isfinite(weight) else None
+
+
 def _resolve_weight(value, master_odds, rarity, band_avg):
-    """Weight vocabulary -> a concrete odds number, or None to leave the card
-    alone. number = absolute weight; "weightR"/"weightSR"/"weightSSR" = this
-    pool's average MASTER weight for that band ("give this SSR the weight a
-    normal R has"); "x2"/"x0.5" = multiplier on the card's own MASTER weight
-    (deliberately not the layered value, so multipliers are order-stable)."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return max(0.0, float(value))
+    """Weight vocabulary -> a concrete finite odds number, or None to leave
+    the card alone. A number is an absolute weight; weightR/weightSR/weightSSR
+    use the pool's average master weight for that band; x2/x0.5 multiply the
+    card's own master weight, independently of earlier overrides."""
+    if isinstance(value, (int, float)):
+        return _finite_weight(value)
     if not isinstance(value, str):
         return None
     word = value.strip().lower()
     if word in _WEIGHT_WORDS:
-        return band_avg.get(_WEIGHT_WORDS[word], 0.0)
+        return _finite_weight(band_avg.get(_WEIGHT_WORDS[word], 0.0))
     if word.startswith("x"):
-        try:
-            mult = float(word[1:])
-        except ValueError:
-            return None
-        base = master_odds if master_odds else band_avg.get(rarity, 0.0)
-        return max(0.0, mult * base)
-    try:
-        return max(0.0, float(word))
-    except ValueError:
-        return None
+        mult = _finite_weight(word[1:])
+        base = _finite_weight(master_odds if master_odds else band_avg.get(rarity, 0.0))
+        return _finite_weight(mult * base) if mult is not None and base is not None else None
+    return _finite_weight(word)
 
 
 def _apply_custom_odds(pool, entries):
@@ -266,20 +270,20 @@ def _pick_tier(cands, rates):
         value = rates.get(str(rar), rates.get(rar))
         if value is None:
             value = _DEFAULT_RARITY_RATES.get(rar, 0.0)
-        try:
-            weights.append(max(0.0, float(value)))
-        except (TypeError, ValueError):
-            weights.append(_DEFAULT_RARITY_RATES.get(rar, 0.0))
+        weight = _finite_weight(value)
+        weights.append(_DEFAULT_RARITY_RATES.get(rar, 0.0) if weight is None else weight)
     total = sum(weights)
     if total <= 0:
         return None
     r = random.uniform(0, total)
     upto = 0.0
     for rar, w in zip(keys, weights):
+        if w <= 0:
+            continue
         upto += w
-        if r <= upto:
+        if r < upto:
             return tiers[rar]
-    return tiers[keys[-1]]
+    return tiers[next(k for k, w in reversed(list(zip(keys, weights))) if w > 0)]
 
 
 def _servertime() -> int:
@@ -368,6 +372,8 @@ def forced_ssr_rate():
 
 
 def _draw_one(pool, min_rarity=0, rarity_rates=None):
+    positive = [c for c in pool if (_finite_weight(c.get("odds")) or 0) > 0]
+    pool = positive or pool
     cands = [c for c in pool if (c.get("rarity") or 1) >= min_rarity] or pool
 
     # SSR-RATE OVERRIDE: split the candidates by rarity and pick the TIER first,
@@ -389,7 +395,9 @@ def _draw_one(pool, min_rarity=0, rarity_rates=None):
         # deliberately wins above (backward-compatible testing knob).
         cands = _pick_tier(cands, rarity_rates) or cands
 
-    total = sum(float(c.get("odds") or 0) for c in cands)
+    weighted = [(c, _finite_weight(c.get("odds")) or 0) for c in cands]
+    weighted = [(c, w) for c, w in weighted if w > 0]
+    total = sum(w for _, w in weighted)
     if total <= 0:
         # No candidate carries any weight (an odds-free custom pool, or every
         # weight zeroed by custom_odds) -- draw uniformly. NB the old code gave
@@ -398,11 +406,11 @@ def _draw_one(pool, min_rarity=0, rarity_rates=None):
         return random.choice(cands)
     r = random.uniform(0, total)
     upto = 0.0
-    for c in cands:
-        upto += float(c.get("odds") or 0)
-        if r <= upto:
+    for c, weight in weighted:
+        upto += weight
+        if r < upto:
             return c
-    return cands[-1]
+    return weighted[-1][0]
 
 
 def _spend_carats(full_state: dict, amount: int) -> dict | None:
@@ -780,7 +788,9 @@ def handle_limit_exchange(payload: dict) -> dict:
 def handle_exec(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     full_state = state_store.get_state(viewer_id) or {}
-    gacha_id = payload.get("gacha_id") or 30110
+    gacha_id = payload.get("gacha_id", 30110)
+    if type(gacha_id) is not int or gacha_id <= 0:
+        return refuse(ResultCode.PARAM_ERROR)
     try:
         draw_num = int(payload.get("draw_num", 1))
     except (TypeError, ValueError, OverflowError):
@@ -804,7 +814,16 @@ def handle_exec(payload: dict) -> dict:
         # banner cached before its one pull retired it can't replay the pull.
         return refuse(ResultCode.GACHA_FIRST_TIME_ONLY_DRAW_END)
 
+    item_id = payload.get("item_id", 0)
+    if type(item_id) is not int or item_id < 0:
+        return refuse(ResultCode.PARAM_ERROR)
+    required_ticket = _ticket_gated_banners().get(gacha_id)
+    if required_ticket is not None and item_id != required_ticket:
+        return refuse(ResultCode.PARAM_ERROR)
+
     banner["pool"] = _player_pool(full_state, banner)
+    if not banner["pool"] or not any((_finite_weight(c.get("odds")) or 0) > 0 for c in banner["pool"]):
+        return refuse(ResultCode.PARAM_ERROR)
     promised = None
     if banner.get("promised_card"):
         want = int(payload.get("draw_guarantee_card_id") or 0)

@@ -197,6 +197,8 @@ def _process(endpoint, headers, decoded):
     finally:
         endpoints.CURRENT_REQUEST.reset(token)
 
+    from .. import home_notice_diagnostics
+    home_notice_diagnostics.observe(endpoint, resp)
     wire = transport.seal_reply(resp, decoded)
     body, extra_headers = transport.encode_http_body(wire, headers.get("accept-encoding", ""))
     return body, extra_headers

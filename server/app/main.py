@@ -73,5 +73,7 @@ def _process(endpoint_path, headers, decoded):
             )
             from . import trainer_notes_experiment
             trainer_notes_experiment.observe(endpoint_path, patched, headers)
+            from . import home_notice_diagnostics
+            home_notice_diagnostics.observe(endpoint_path, patched)
             body = crypto.encode_response(patched, decoded.udid_raw)
     return body

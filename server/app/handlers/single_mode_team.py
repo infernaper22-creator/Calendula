@@ -58,6 +58,7 @@ log = logging.getLogger("uma-server")
 STATE_KEY = "single_mode_team"
 START_CHARA_STATE_KEY = "single_mode_team_start_chara"
 DECK_SNAPSHOT_KEY = "career_deck_snapshot_v31"
+PARENT_SNAPSHOT_KEY = "career_parent_snapshot_v67"
 
 
 def _independent_training_active(full_state: dict) -> bool:
@@ -574,7 +575,7 @@ def clear_active_career(viewer_id) -> list[str]:
 
 
 def _CAREER_STATE_KEYS() -> tuple:
-    return (STATE_KEY, START_CHARA_STATE_KEY, DECK_SNAPSHOT_KEY, _TURN_HOLD_RELEASED_KEY, "career_rented_veteran", "training_challenge_run", "_custom_support_pack", "_custom_support_fired", RACE_CTX_KEY, STYLE_CHOICE_KEY,
+    return (STATE_KEY, START_CHARA_STATE_KEY, DECK_SNAPSHOT_KEY, PARENT_SNAPSHOT_KEY, _TURN_HOLD_RELEASED_KEY, "career_rented_veteran", "training_challenge_run", "_custom_support_pack", "_custom_support_fired", RACE_CTX_KEY, STYLE_CHOICE_KEY,
             RACE_REWARD_KEY, APPRAISAL_CTX_KEY, CAREER_CTX_QUEUE_KEY,
             PAL_STATE_KEY, PAL_EVENT_CTX_KEY, PURE_PASSION_KEY,
             GOAL_MARKED_KEY, GOAL_ANNOUNCED_KEY, GOAL_STORIES_FIRED_KEY,
@@ -953,7 +954,28 @@ def inject_friend_support_card(viewer_id, support_card_id: int, level: int = Non
     return directory.summary(friend, directory.build_card(friend, st), 3)
 
 
+def _atomic_career_call(payload: dict, operation) -> dict:
+    viewer_id = payload["viewer_id"]
+    try:
+        response, conflicts = state_store.atomic_viewer_call(
+            viewer_id, lambda: operation(payload),
+            lambda result: isinstance(result, dict) and
+                result.get("data_headers", {}).get("result_code") == 1,
+            protect=career_state_keys() + (trained_chara.ROSTER_KEY,))
+        if conflicts:
+            log.warning("Career operation refused: state changed during %s", operation.__name__)
+            return refuse()
+        return response
+    except Exception:
+        log.exception("Career operation failed; staged changes discarded: %s", operation.__name__)
+        return refuse()
+
+
 def handle_start(payload: dict) -> dict:
+    return _atomic_career_call(payload, _handle_start)
+
+
+def _handle_start(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     full_state = state_store.get_state(viewer_id) or {}
 
@@ -1085,11 +1107,21 @@ def handle_start(payload: dict) -> dict:
             state_store.save_state(viewer_id, full_state)
         if replacing_career:
             clear_active_career(viewer_id)
+        full_state = state_store.get_state(viewer_id) or {}
         if rented:
-            full_state = state_store.get_state(viewer_id) or {}
             full_state["career_rented_veteran"] = copy.deepcopy(rented)
-            state_store.save_state(viewer_id, full_state)
+        # Freeze only the selected parents, not the entire roster or retired
+        # records. Store before the seed computes its existing inheritance.
+        full_state[PARENT_SNAPSHOT_KEY] = [
+            copy.deepcopy(roster[pid]) for pid in dict.fromkeys(
+                start_chara.get(k) for k in ("succession_trained_chara_id_1",
+                                             "succession_trained_chara_id_2"))
+            if pid and pid in roster]
+        full_state[START_CHARA_STATE_KEY] = copy.deepcopy(start_chara)
+        state_store.save_state(viewer_id, full_state)
         response = _seed_dynamic_career(viewer_id, start_chara)
+        if response.get("data_headers", {}).get("result_code") != 1:
+            return response
         full_state = state_store.get_state(viewer_id) or {}
         training_challenge.bind_start(full_state, start_chara)
         from . import story_event
@@ -12665,35 +12697,38 @@ def _spark_cap_bonuses(factor_group_id, star: int) -> dict:
 
 
 def _roster_by_trained_id(viewer_id, include_rented=True) -> dict:
-    """trained_chara_id -> uma entry (with factor_info_array), across every place
-    a parent could come from. The client chooses succession parents from its FULL
-    trained-chara collection (load_index.data.trained_chara, ids like 1319), NOT
-    the house roster (legacy_roster, ids 2000001+) -- so search that first."""
+    """Live ownership for new selection; frozen parents for this career only."""
     full = state_store.get_state(viewer_id) or {}
-    out: dict = {}
-    sources = []
-    # load_index is a lazy key in state.py (see its module docstring), so it is
-    # NOT in the dict get_state returned -- it has to be asked for explicitly,
-    # or the trained-chara collection the client actually picks parents from
-    # would silently look empty here.
-    from .load import get_or_seed_blob
-    li = get_or_seed_blob(full, viewer_id)
-    if isinstance(li, dict):
-        tc = (li.get("data") or {}).get("trained_chara")
-        if isinstance(tc, list):
-            sources.append(tc)
-    for key in ("legacy_roster_pre_house", "legacy_roster"):
-        if isinstance(full.get(key), list):
-            sources.append(full[key])
-    for lst in sources:
-        for u in lst:
-            if isinstance(u, dict):
-                tid = u.get("trained_chara_id")
-                if tid is not None and tid not in out:
-                    out[tid] = u
-    rented = full.get("career_rented_veteran") if include_rented else None
-    if rented:
-        out[rented["trained_chara_id"]] = rented
+    def index(rows):
+        return {r["trained_chara_id"]: r for r in rows or ()
+                if isinstance(r, dict) and r.get("trained_chara_id") is not None}
+    out = index(full.get(trained_chara.ROSTER_KEY))
+    if not include_rented:
+        return out
+    # The snapshot is created before the seed, which reads it to initialize
+    # the career. Frozen records override edited/retired live records.
+    snapshot = full.get(PARENT_SNAPSHOT_KEY)
+    selected = full.get(START_CHARA_STATE_KEY) or {}
+    ids = {selected.get(k) for k in ("succession_trained_chara_id_1",
+                                    "succession_trained_chara_id_2")} - {None, 0}
+    if isinstance(snapshot, list):
+        out.update({k: r for k, r in index(snapshot).items() if k in ids})
+    elif isinstance(full.get(STATE_KEY), dict):
+        # Legacy migration is read-only and limited to the exact IDs already
+        # selected by the active run; never reseed the account here.
+        old = index(full.get(trained_chara.ROSTER_BACKUP_KEY))
+        li = full.get("load_index") or {}
+        for k, r in index((li.get("data") or {}).get("trained_chara")).items():
+            old.setdefault(k, r)
+        for k in ids:
+            if k not in out and k in old:
+                out[k] = old[k]
+    rented = full.get("career_rented_veteran")
+    if isinstance(rented, dict) and rented.get("trained_chara_id") in ids:
+        if not isinstance(snapshot, list):
+            out[rented["trained_chara_id"]] = rented
+        else:
+            out.setdefault(rented["trained_chara_id"], rented)
     return out
 
 
@@ -15207,6 +15242,8 @@ def handle_factor_select(payload: dict) -> dict:
     rolls its own factors -- aligning the two is a noted follow-up.)"""
     viewer_id = payload["viewer_id"]
     full_state = state_store.get_state(viewer_id) or {}
+    if not isinstance(full_state.get(STATE_KEY), dict):
+        return _no_career_refusal(viewer_id, "single_mode/factor_select", full_state)
     stashed = _ensure_factor_roll(viewer_id, full_state)
     # The request's factor_lottery_id IS the player's pick once more than one
     # roll exists (single_mode/factor_lottery buys the extra rolls). Recording
@@ -15299,6 +15336,15 @@ def handle_factor_lottery(payload: dict) -> dict:
     career = full_state.get(STATE_KEY)
     if not isinstance(career, dict):
         return _no_career_refusal(viewer_id, "single_mode/factor_lottery", full_state)
+    if "request_lottery_type" not in payload:
+        use_tp = payload.get("use_tp", 0)
+        if type(use_tp) is not int or use_tp < 0:
+            return refuse()
+    else:
+        for key in ("request_lottery_type", "use_tp", "use_coin"):
+            value = payload.get(key, 0)
+            if type(value) is not int or value < 0:
+                return refuse()
     stashed = _ensure_factor_roll(viewer_id, full_state)
     if "request_lottery_type" in payload:
         return _jp_factor_lottery(viewer_id, full_state, career, stashed, payload)
@@ -15307,7 +15353,7 @@ def handle_factor_lottery(payload: dict) -> dict:
                     len(stashed["rolls"]), _FACTOR_RELOTTERY_LIMIT)
         return refuse()
 
-    use_tp = int(payload.get("use_tp") or 0)
+    use_tp = payload.get("use_tp", 0)
     pool = stamina.TP.spend(full_state, use_tp)
     if pool is None:
         log.warning("factor_lottery refused: %s TP requested, pool has %s",
@@ -16330,7 +16376,11 @@ def _upsert_chara_collection(full_state: dict, final_chara_info: dict) -> None:
 
 
 def handle_finish(payload: dict) -> dict:
-    """single_mode/finish: ends the active career. ALWAYS clears the career (so
+    return _atomic_career_call(payload, _handle_finish)
+
+
+def _handle_finish(payload: dict) -> dict:
+    """single_mode/finish: ends the active career on success. Clears the career (so
     the in-game "delete data" / give-up button reliably resets it -- previously
     a partial career could throw in build_trained_chara_from_career before the
     clear, so the career never went away). A COMPLETED run (reached the final
@@ -16410,8 +16460,8 @@ def handle_finish(payload: dict) -> dict:
                 # ONLY visible symptom was the fixture leak the smfc block
                 # below now closes -- the fallback hid its own trigger.
                 log.exception("finish: building the legacy trained_chara failed; "
-                              "no legacy added for viewer %s", viewer_id)
-                roster = new_record = None
+                              "completed career retained for viewer %s", viewer_id)
+                return refuse()
 
             # Epithets earned by this run. Own try/except and its own
             # read-modify-save so a failure here can never cost the player the
@@ -16470,7 +16520,7 @@ def handle_finish(payload: dict) -> dict:
                 except Exception:
                     log.exception("finish: normal Career Prize Coin grant failed for viewer %s", viewer_id)
 
-    # ALWAYS clear the active career (delete/give-up/complete all end it).
+    # Clear only after a successful completion or a voluntary give-up.
     clear_active_career(viewer_id)
 
     template = fixtures.first("single_mode_team/finish")

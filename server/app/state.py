@@ -73,7 +73,7 @@ from __future__ import annotations
 import json
 from contextvars import ContextVar
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 
@@ -141,6 +141,28 @@ def commit_rows(viewer_id, baseline, staged, *, protect=()):
     return set()
 
 
+def atomic_viewer_call(viewer_id, operation, accepted, *, protect=()):
+    """Stage a local state change, committing only a successful response.
+
+    Reuse the surrounding isolated job as a savepoint when one exists;
+    never publish the worker's partial rows directly to the live database.
+    Return (response, conflicts). Exceptions discard the stage.
+    """
+    outer = _local(viewer_id)
+    if _overlay.get() is not None and outer is None:
+        raise RuntimeError("Cross-profile transaction in isolated state")
+    baseline = dict(outer) if outer is not None else snapshot_rows(viewer_id)
+    with isolated(viewer_id, baseline) as staged:
+        response = operation()
+    if not accepted(response) or staged == baseline:
+        return response, set()
+    if outer is not None:
+        outer.clear()
+        outer.update(staged)
+        return response, set()
+    return response, commit_rows(viewer_id, baseline, staged, protect=protect)
+
+
 # Keys a LazyState reads at first touch (the current stored value) rather than
 # from its get_state snapshot, and that a plain dict cannot delete by omission.
 # See the module docstring. Originally the keys get_state skipped parsing, which
@@ -198,8 +220,12 @@ def _connect():
         # crash, never corrupt the database -- the right trade for a game
         # server whose state is re-derivable, and worth roughly an order of
         # magnitude on small writes.
-        conn.execute("PRAGMA synchronous=NORMAL")
-        _init_schema(conn)
+        try:
+            conn.execute("PRAGMA synchronous=NORMAL")
+            _init_schema(conn)
+        except BaseException:
+            conn.close()
+            raise
         _conns[key] = conn
     with conn:
         yield conn
@@ -310,14 +336,21 @@ def close() -> None:
     committed, so this is tidiness, not durability: it leaves one
     self-contained state.sqlite3 with no -wal/-shm beside it."""
     with _lock:
+        first_error = None
         for conn in _conns.values():
             try:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            finally:
-                conn.close()
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                finally:
+                    conn.close()
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
         _conns.clear()
         _text_cache.clear()
         _data_versions.clear()
+        if first_error is not None:
+            raise first_error
 
 
 class LazyState(dict):
@@ -565,7 +598,7 @@ def extract_json_path(viewer_id: str, key: str, path: str):
     """
     local = _local(viewer_id)
     if local is not None:
-        with sqlite3.connect(":memory:") as conn:
+        with closing(sqlite3.connect(":memory:")) as conn:
             row = conn.execute("SELECT json_extract(?,?)", (local.get(key), path)).fetchone()
         if row is None or row[0] is None:
             return None

@@ -512,7 +512,44 @@ def handle_load_index(payload: dict) -> dict:
         player_profiles.prepare(viewer_id)
     except Exception:
         log.exception("load/index: failed to publish directory card for %s", viewer_id)
+    _overlay_concert_check(response, viewer_id)
     return response
+
+
+def _overlay_concert_check(response: dict, viewer_id) -> None:
+    """Expose the persisted Concert Theater visit to the Home screen.
+
+    load/index uses LastCheckedTime.type=20 for Concert Theater. The
+    dedicated index returns the PREVIOUS visit and saves the current one;
+    login must return that saved value without advancing it. Confirmed
+    by the Global capture before/after opening Concert Theater.
+    """
+    from . import live_theater
+
+    data = response.get("data")
+    if not isinstance(data, dict):
+        return
+    checked = state_store.load_lazy_key(viewer_id, live_theater.CHECK_KEY)
+    if type(checked) is not int or checked <= 0:
+        return  # never mark a theater visit just by loading Home
+
+    rows = data.get("user_last_checked_time_list")
+    if not isinstance(rows, list):
+        rows = []
+    # Keep every other check type untouched; replace the first matching
+    # row in place, discard duplicate type-20 rows, and add if absent.
+    updated = []
+    found = False
+    for row in rows:
+        if isinstance(row, dict) and row.get("type") == 20:
+            if not found:
+                updated.append(dict(row, last_checked_time=checked))
+                found = True
+        else:
+            updated.append(row)
+    if not found:
+        updated.append({"type": 20, "last_checked_time": checked})
+    data["user_last_checked_time_list"] = updated
 
 
 def _overlay_live_data(response: dict, viewer_id, full_state: dict | None = None) -> None:

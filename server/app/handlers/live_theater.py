@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import copy
 
+from .. import master_data, concerts
 from .. import state as state_store
+from ..result_codes import refuse
 from ..patch import _servertime
 
 SAVE_KEY = "live_theater_save_state"          # [save_info, ...] in insertion order
@@ -61,7 +63,13 @@ def handle_live_start(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     save_info = payload.get("live_theater_save_info") or {}
     full_state = state_store.get_state(viewer_id) or {}
+    if not isinstance(save_info, dict):
+        return refuse()
     music_id = save_info.get("music_id")
+    if (type(music_id) is not int or music_id <= 0
+            or music_id not in concerts.owned(full_state)
+            or not master_data.query_one("SELECT music_id FROM live_data WHERE music_id=?", (music_id,))):
+        return refuse()
     if music_id is not None:
         saves = [s for s in (full_state.get(SAVE_KEY) or [])
                  if s.get("music_id") != music_id]
