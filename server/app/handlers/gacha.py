@@ -38,7 +38,8 @@ import random
 from datetime import datetime
 
 from .. import config
-from .. import master_data
+from .. import master_data, region
+from .. import card_metadata
 from .. import state as state_store
 from . import collection
 from . import registry
@@ -428,6 +429,8 @@ def _card_dresses(card_id: int, rarity: int) -> list:
     don't (101703 -> 101740); sending the card id as cloth_id hands the client a
     nonexistent dress and softlocks the gacha result screen. The shared
     uniform ids (< 1000) are left out, as the old card_id-only list did."""
+    if region.CURRENT_REGION.get() == "jp":
+        return card_metadata.dress_ids(card_id, rarity)
     out = []
     for row in master_data.query(
             "SELECT get_dress_id_1, get_dress_id_2 FROM card_rarity_data "
@@ -485,25 +488,28 @@ def _grant(full_state: dict, banner: dict, card, new_charas: list) -> dict:
         else (banner.get("additional_piece_num_2") or 0)
     convert = 0
     if owned is None:
-        cards.append({"card_id": card_id, "rarity": rarity, "talent_level": 1,
-                      "create_time": datetime.now().strftime(_TIME_FORMAT),
-                      "skill_data_array": []})
-        cloth = full_state.setdefault("cloth_list_state", [])
-        for dress in _card_dresses(card_id, rarity):
-            if not any(c.get("cloth_id") == dress for c in cloth):
-                cloth.append({"cloth_id": dress})
-        chara = master_data.query_one("SELECT chara_id FROM card_data WHERE id=?", (card_id,))
-        chara_id = chara["chara_id"] if chara else card_id // 100
-        charas = full_state.setdefault(collection.CHARA_LIST_KEY, [])
-        if not any(c.get("chara_id") == chara_id for c in charas):
-            entry = {"chara_id": chara_id, "training_num": 0, "love_point": 0,
-                     "fan": 1, "max_grade": 0, "dress_id": 2, "mini_dress_id": 2,
-                     "love_point_pool": 0}
-            charas.append(entry)
-            # Announce the new character in the response -- the client applies
-            # add_chara_list live; without it the card only appears after a
-            # full restart (same class of bug as the skill screen).
-            new_charas.append({k: v for k, v in entry.items() if k != "love_point_pool"})
+        cards.append(card_metadata.new_card(card_id, rarity, datetime.now().strftime(_TIME_FORMAT)))
+        if region.CURRENT_REGION.get() == "jp":
+            added, _ = card_metadata.repair(full_state, [card_id])
+            new_charas.extend({k: v for k, v in entry.items() if k != "love_point_pool"}
+                              for entry in added)
+        else:
+            cloth = full_state.setdefault("cloth_list_state", [])
+            for dress in _card_dresses(card_id, rarity):
+                if not any(c.get("cloth_id") == dress for c in cloth):
+                    cloth.append({"cloth_id": dress})
+            chara = master_data.query_one("SELECT chara_id FROM card_data WHERE id=?", (card_id,))
+            chara_id = chara["chara_id"] if chara else card_id // 100
+            charas = full_state.setdefault(collection.CHARA_LIST_KEY, [])
+            if not any(c.get("chara_id") == chara_id for c in charas):
+                entry = {"chara_id": chara_id, "training_num": 0, "love_point": 0,
+                         "fan": 1, "max_grade": 0, "dress_id": 2, "mini_dress_id": 2,
+                         "love_point_pool": 0}
+                charas.append(entry)
+                # Announce the new character in the response -- the client applies
+                # add_chara_list live; without it the card only appears after a
+                # full restart (same class of bug as the skill screen).
+                new_charas.append({k: v for k, v in entry.items() if k != "love_point_pool"})
         new_flag = 1
     else:                                              # dupe -> Goddess Statue
         new_flag = 0
@@ -752,6 +758,10 @@ def handle_limit_exchange(payload: dict) -> dict:
     add_cards = ([] if is_support or not result["new_flag"] else
                  [{"card_id": card["card_id"], "rarity": card.get("rarity") or 3,
                    "talent_level": 1}])
+    if add_cards and region.CURRENT_REGION.get() == "jp":
+        entry = next(c for c in full_state[collection.CARD_LIST_KEY]
+                     if c.get("card_id") == card["card_id"])
+        add_cards = [{k: entry[k] for k in ("card_id", "rarity", "talent_level", "create_time")}]
     # Same live-apply bug as handle_exec's add_support (see its comment):
     # an exchange onto an ALREADY-OWNED support card is a legal real move
     # (raises its limit break same as a gacha dupe) and must not be

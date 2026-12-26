@@ -636,6 +636,10 @@ def _overlay_live_data(response: dict, viewer_id, full_state: dict | None = None
     # This read is the one _shared below goes on to use, so ticking the pools
     # costs no extra parse of the account -- see that block's own note.
     _shared = state_store.get_state(viewer_id) or {}
+    if region.CURRENT_REGION.get() == "jp":
+        from .. import card_metadata
+        # The existing save below persists repairs under the viewer lock.
+        card_metadata.repair_login(_shared, data)
     from . import user_profile
     data["login_trophy_info_array"] = user_profile.login_trophy_info_array(
         _shared, viewer_id, _shared.get(trained_chara.ROSTER_KEY) or [])

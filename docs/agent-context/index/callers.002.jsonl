@@ -254,7 +254,7 @@
 {"callers":["server/app/handlers/client_infra.py:107","server/app/handlers/client_infra.py:129","server/app/handlers/client_infra.py:148","server/app/handlers/client_infra.py:162","server/app/handlers/client_infra.py:173","server/app/handlers/client_infra.py:204","server/app/handlers/client_infra.py:42","server/app/handlers/client_infra.py:66","server/app/handlers/client_infra.py:77","server/app/handlers/client_infra.py:92"],"target":"server/app/handlers/client_infra.py:34"}
 {"callers":["server/app/handlers/cards.py:902","server/app/handlers/collection.py:114","server/app/handlers/collection.py:118","server/app/handlers/collection.py:122","server/app/handlers/collection.py:133"],"target":"server/app/handlers/collection.py:107"}
 {"callers":["server/app/handlers/cards.py:902","server/app/handlers/collection.py:133"],"target":"server/app/handlers/collection.py:126"}
-{"callers":["server/app/handlers/presents.py:224","server/app/handlers/shop.py:217"],"target":"server/app/handlers/collection.py:56"}
+{"callers":["server/app/handlers/presents.py:224","server/app/handlers/shop.py:218"],"target":"server/app/handlers/collection.py:56"}
 {"callers":["server/app/handlers/collection.py:107"],"target":"server/app/handlers/collection.py:68"}
 {"callers":["server/app/handlers/idle_single_mode.py:51","server/app/handlers/load.py:555"],"target":"server/app/handlers/collection.py:82"}
 {"callers":["server/app/handlers/single_mode_team.py:9263"],"target":"server/app/handlers/conditions.py:130"}

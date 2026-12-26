@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 
 from app import master_data as M
+from app import card_metadata
 from app.handlers import collection
 
 from . import op
@@ -140,8 +141,7 @@ def apply(viewer, args):
         if e is None:
             if action == "set" and not args.get("give_missing"):
                 continue
-            e = {"card_id": cid, "rarity": meta["default_rarity"], "talent_level": 1,
-                 "create_time": now_str(), "skill_data_array": []}
+            e = card_metadata.new_card(cid, meta["default_rarity"], now_str())
             entries.append(e)
             by_id[cid] = e
             _ensure_chara(full_state, meta["chara_id"])
@@ -158,6 +158,7 @@ def apply(viewer, args):
         if hints not in (None, ""):
             _set_hints(e, hints, bool(args.get("all_skills")))
         changed += 1
+    card_metadata.repair(full_state, ids)
     save(viewer, full_state)
     return {"added": added, "changed": changed}
 
@@ -174,8 +175,7 @@ def save_one(viewer, args):
     entries = full_state.setdefault(KEY, [])
     e = find(entries, "card_id", card_id)
     if e is None:
-        e = {"card_id": card_id, "rarity": meta["default_rarity"], "talent_level": 1,
-             "create_time": now_str(), "skill_data_array": []}
+        e = card_metadata.new_card(card_id, meta["default_rarity"], now_str())
         entries.append(e)
         _ensure_chara(full_state, meta["chara_id"])
     if args.get("rarity") is not None:
@@ -203,5 +203,6 @@ def save_one(viewer, args):
             p["piece_num"] = n
         elif n:
             pieces.append({"piece_id": meta["piece_id"], "piece_num": n})
+    card_metadata.repair(full_state, [card_id])
     save(viewer, full_state)
     return {"card_id": card_id}

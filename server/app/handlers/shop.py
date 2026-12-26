@@ -25,7 +25,8 @@ import copy
 import functools
 import time
 
-from .. import master_data, config, patch, special_events
+from .. import master_data, config, patch, special_events, region
+from .. import card_metadata
 from .. import state as state_store
 from . import collection, registry
 from ..result_codes import ResultCode, refuse
@@ -254,29 +255,42 @@ def _grant(full_state: dict, row, count: int, summary: dict) -> None:
             # this branch was affected, and only on the not-already-owned path,
             # which is why it survived: a card exchange for a dupe never
             # reaches it. Found by card/unlock, which grants through here.
-            cards.append({"card_id": cid,
-                          "rarity": (rar["r"] if rar and rar["r"] else 1),
-                          "talent_level": 1, "skill_data_array": []})
-            # create_time + add_card_bonus_info(cloth) + add_chara_list are how
-            # the REAL response tells the client to apply this live; without
-            # them the purchase only appears after a full client restart.
-            summary["add_card_list"].append(
-                {"card_id": cid, "rarity": cards[-1]["rarity"], "talent_level": 1, "create_time": now})
-            bonus = _empty_summary()
-            bonus["add_cloth_list"] = [{"cloth_id": cid}]
-            bonus["add_total_fan"] = 1
-            summary["add_card_bonus_info"] = bonus
-            chara = master_data.query_one(
-                "SELECT chara_id FROM card_data WHERE id=?", (cid,))
-            chara_id = chara["chara_id"] if chara else cid // 100
-            charas = full_state.setdefault(collection.CHARA_LIST_KEY, [])
-            entry = {"chara_id": chara_id, "training_num": 0, "love_point": 0,
-                     "fan": 1, "max_grade": 0, "dress_id": 2,
-                     "mini_dress_id": 2, "love_point_pool": 0}
-            if not any(c.get("chara_id") == chara_id for c in charas):
-                charas.append(entry)
-                summary["add_chara_list"].append({k: v for k, v in entry.items()
-                                                  if k != "love_point_pool"})
+            if region.CURRENT_REGION.get() == "jp":
+                entry = card_metadata.new_card(cid, (rar["r"] if rar and rar["r"] else 1), now)
+                cards.append(entry)
+                added, dresses = card_metadata.repair(full_state, [cid])
+                summary["add_card_list"].append(
+                    {k: entry[k] for k in ("card_id", "rarity", "talent_level", "create_time")})
+                bonus = _empty_summary()
+                bonus["add_cloth_list"] = copy.deepcopy(dresses)
+                bonus["add_total_fan"] = 1
+                summary["add_card_bonus_info"] = bonus
+                summary["add_chara_list"].extend(
+                    {k: v for k, v in chara.items() if k != "love_point_pool"} for chara in added)
+            else:
+                cards.append({"card_id": cid,
+                              "rarity": (rar["r"] if rar and rar["r"] else 1),
+                              "talent_level": 1, "skill_data_array": []})
+                # create_time + add_card_bonus_info(cloth) + add_chara_list are how
+                # the REAL response tells the client to apply this live; without
+                # them the purchase only appears after a full client restart.
+                summary["add_card_list"].append(
+                    {"card_id": cid, "rarity": cards[-1]["rarity"], "talent_level": 1, "create_time": now})
+                bonus = _empty_summary()
+                bonus["add_cloth_list"] = [{"cloth_id": cid}]
+                bonus["add_total_fan"] = 1
+                summary["add_card_bonus_info"] = bonus
+                chara = master_data.query_one(
+                    "SELECT chara_id FROM card_data WHERE id=?", (cid,))
+                chara_id = chara["chara_id"] if chara else cid // 100
+                charas = full_state.setdefault(collection.CHARA_LIST_KEY, [])
+                entry = {"chara_id": chara_id, "training_num": 0, "love_point": 0,
+                         "fan": 1, "max_grade": 0, "dress_id": 2,
+                         "mini_dress_id": 2, "love_point_pool": 0}
+                if not any(c.get("chara_id") == chara_id for c in charas):
+                    charas.append(entry)
+                    summary["add_chara_list"].append({k: v for k, v in entry.items()
+                                                      if k != "love_point_pool"})
     else:
         before = _item_count(full_state, cid)
         credited = _add_item(full_state, cid, num) - before

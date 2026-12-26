@@ -270,7 +270,7 @@
 {"callers":["server/app/handlers/circles.py:1234"],"target":"server/app/social.py:993"}
 {"callers":["server/app/handlers/login_bonus.py:89","server/app/special_events.py:132","server/tests/test_anniversary_login_events.py:76","server/tests/test_anniversary_login_events.py:89"],"target":"server/app/special_events.py:106"}
 {"callers":["server/app/custom_support.py:992","server/tests/test_anniversary_login_events.py:35","server/tests/test_anniversary_login_events.py:49","server/tests/test_anniversary_login_events.py:55","server/tests/test_anniversary_login_events.py:76"],"target":"server/app/special_events.py:132"}
-{"callers":["server/app/handlers/shop.py:304","server/tests/test_anniversary_login_events.py:62"],"target":"server/app/special_events.py:151"}
+{"callers":["server/app/handlers/shop.py:318","server/tests/test_anniversary_login_events.py:62"],"target":"server/app/special_events.py:151"}
 {"callers":["admin_panel/ops/events.py:31","server/app/special_events.py:106","server/tests/test_anniversary_login_events.py:76"],"target":"server/app/special_events.py:16"}
 {"callers":["server/app/special_events.py:106"],"target":"server/app/special_events.py:25"}
 {"callers":["admin_panel/ops/events.py:300","admin_panel/ops/events.py:56","server/app/custom_support.py:992","server/app/handlers/login_bonus.py:89","server/app/special_events.py:151","server/tests/test_anniversary_login_events.py:35","server/tests/test_anniversary_login_events.py:49","server/tests/test_anniversary_login_events.py:55","server/tests/test_anniversary_login_events.py:76","server/tests/test_anniversary_login_events.py:89"],"target":"server/app/special_events.py:29"}

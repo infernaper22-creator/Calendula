@@ -1,19 +1,19 @@
 {
   "source_ref": "68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761",
-  "python_files": 354,
-  "python_functions": 6573,
+  "python_files": 356,
+  "python_functions": 6591,
   "functions_by_kind": {
     "admin": 281,
     "tool": 324,
-    "runtime": 5542,
-    "test": 426
+    "runtime": 5550,
+    "test": 436
   },
   "auxiliary_files": 68,
   "auxiliary_candidates": 1323,
   "route_entries": 699,
   "direct_test_reference_targets": 340,
   "errors": [],
-  "input_files": 422,
+  "input_files": 424,
   "method": "Python AST; Rust/JS lexical candidates only; no runtime validation",
   "incremental_update": {
     "paths": [
@@ -31,5 +31,17 @@
       "server/tests/test_jp_card_diagnostics.py"
     ],
     "note": "Targeted AST and reverse-reference refresh only; complete index baseline unchanged."
+  },
+  "incremental_update_jp_card_metadata": {
+    "base_head": "4cfa1d73cebd565d915cc595a69ccfadb1ee897f",
+    "paths": [
+      "admin_panel/ops/umas.py",
+      "server/app/handlers/gacha.py",
+      "server/app/handlers/shop.py",
+      "server/app/handlers/load.py",
+      "server/app/card_metadata.py",
+      "server/tests/test_jp_card_metadata.py"
+    ],
+    "note": "Targeted function/module refresh, remapped reverse and route references; full-index baseline unchanged. Unrelated function fichas were not rebuilt."
   }
 }

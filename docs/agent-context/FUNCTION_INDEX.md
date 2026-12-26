@@ -6,6 +6,8 @@
 
 **Diagnóstico JP de retratos (base `7b515b9`):** se incorporan fichas y referencias de `jp/card_diagnostics.py`, su prueba y el punto de observación de `jp/server.py`. El índice completo conserva su referencia congelada. El diagnóstico es optativo, de sólo lectura y no constituye una corrección visual. Cinco pruebas focalizadas con SQLite temporal y el esquema de login JP versionado superadas; no se ejecutó el cliente. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#diagnose-blank-portraits-opt-in).
 
+**Corrección de metadatos de cartas JP (base `4cfa1d7`):** se actualizan fichas de `card_metadata.py`, `handlers/load.py`, `handlers/gacha.py`, `handlers/shop.py`, `admin_panel/ops/umas.py` y la prueba focalizada; se remapean referencias inversas y rutas afectadas. El índice completo conserva su referencia congelada y no se regeneran fichas de funciones ajenas. Reparación idempotente sobre cartas ya poseídas, sin alterar su rareza, talento o progreso, y solo JP. Validación: 14 pruebas focalizadas (incluidas las 5 de diagnóstico); sin cliente real. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#jp-owned-card-metadata-repair-2026-12-26).
+
 ## Uso mínimo (agentes y desarrolladores)
 
 1. Leer [README.md](README.md) y [coverage.json](index/coverage.json); comprobar si los blobs fuente cambiaron desde el commit base. Un commit solo documental no invalida el índice.

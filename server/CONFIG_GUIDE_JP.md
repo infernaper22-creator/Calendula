@@ -111,9 +111,51 @@ JP schema completion inserts a captured default for absent timestamps.
 New character rows from these shared paths also omit JP-specific fields.
 Admin grants do not add card-specific clothes like the gacha path does;
 the shop grant advertises a cloth ID differently. These are source-level
-differences, not yet established causes of the blank portrait. The diagnostic
-does not change these paths, because no affected card ID or corresponding
-client texture lookup has been confirmed.
+differences, not yet established causes of the blank portrait. At that stage the diagnostic
+did not change these paths; the subsequent owner report below confirms
+the affected IDs, but not the client texture lookup.
+
+### JP owned-card metadata repair (2026-12-26)
+
+The subsequent owner diagnostic on version `10021525` confirmed that cards
+`107501`, `114901`, and `114401` were owned, released, at rarity 5 and
+talent 7, but their rarity-derived outfits were missing from the saved
+cloth list. Their character rows lacked both color fields and creation
+timestamps; schema completion supplied an unrelated captured timestamp.
+The working starter cards had complete character metadata.
+
+JP now uses a shared owned-card initializer/normalizer
+(`app/card_metadata.py`) for gacha (including prize exchanges), shop/card
+unlock and admin give/edit. At each successful login, after collection
+seeding and within the existing save path, it reconciles the three owned
+containers. It uses only JP's active master `card_data` and
+`card_rarity_data`, requires the current owned rarity to exist, and appends
+only distinct card-specific outfits (IDs ≥1000) at or below that rarity.
+It does not fabricate a card-ID outfit for alternate cards. Existing shared
+uniforms and user-selected dresses are not changed. Locked cards, pieces,
+skills already present, rarity, talent, currency, fans, affinity, career,
+and support cards remain unchanged. Global retains its previous behavior.
+
+Missing color fields are initialized to zero. Missing character dates are
+derived from the earliest known owned-card date; missing legacy card dates
+use the known character/sibling date or, if none exists, the repair time.
+These fallback dates are not reconstructed historical acquisition times.
+Existing nonempty dates and colors are preserved. Missing master records
+or a failed lookup do not cause guessed dress grants; retry at next login.
+No one-time marker, manual migration, client cache reset, or re-grant is
+needed. The next login repairs old saves and repeated logins are idempotent.
+The empty `card_dress_array` is not altered because the starter comparison
+also had an empty array.
+
+Validation: 9 targeted repair tests plus 5 existing diagnostic tests
+passed against a synthetic regional master, real temporary SQLite state,
+the JP login schema, and actual gacha/shop/admin operations (admin
+catalogue and save callbacks mocked in the operation test). The complete
+server/client login and visual rendering require the owner's installation.
+Correct metadata is not proof that the white portraits are fixed. Re-run
+the opt-in diagnostics with `107501,114901,114401,100701,104101,105201` and
+check the portraits in the client. If the images are still white with
+complete metadata, investigate the client texture/load selection separately.
 
 ## Gacha files are shared with Global
 
