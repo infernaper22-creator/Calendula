@@ -1,0 +1,8 @@
+{"callers":["server/app/jp/server.py:191","server/app/jp/server.py:92","server/tests/test_jp_card_diagnostics.py:85"],"target":"server/app/jp/card_diagnostics.py:133"}
+{"callers":["server/app/jp/card_diagnostics.py:39","server/app/jp/card_diagnostics.py:44","server/app/jp/card_diagnostics.py:57","server/app/jp/card_diagnostics.py:71"],"target":"server/app/jp/card_diagnostics.py:27"}
+{"callers":["server/app/jp/card_diagnostics.py:39","server/app/jp/card_diagnostics.py:71"],"target":"server/app/jp/card_diagnostics.py:31"}
+{"callers":["server/app/jp/card_diagnostics.py:71"],"target":"server/app/jp/card_diagnostics.py:35"}
+{"callers":["server/app/jp/card_diagnostics.py:71"],"target":"server/app/jp/card_diagnostics.py:39"}
+{"callers":["server/app/jp/card_diagnostics.py:133","server/app/jp/card_diagnostics.py:71","server/tests/test_jp_card_diagnostics.py:99"],"target":"server/app/jp/card_diagnostics.py:44"}
+{"callers":["server/app/jp/card_diagnostics.py:71"],"target":"server/app/jp/card_diagnostics.py:57"}
+{"callers":["server/app/jp/card_diagnostics.py:133","server/tests/test_jp_card_diagnostics.py:52","server/tests/test_jp_card_diagnostics.py:67","server/tests/test_jp_card_diagnostics.py:77","server/tests/test_jp_card_diagnostics.py:99"],"target":"server/app/jp/card_diagnostics.py:71"}

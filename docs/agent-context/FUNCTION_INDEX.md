@@ -4,6 +4,8 @@
 
 **Actualización incremental JP (base `da1448f`):** se actualizaron las fichas y referencias afectadas de `trainer_notes_experiment.py` y su prueba. La referencia congelada sigue siendo la del índice completo; no se ha regenerado el resto del árbol. El ajuste automático de `load/index` JP se documenta en [CONFIG_GUIDE_JP.md](../../server/CONFIG_GUIDE_JP.md#login-resource-metadata). Validación focalizada: 9 pruebas con SQLite temporal y módulos no pertinentes sustituidos; no se ejecutó el login integral con cuentas reales ni el cliente JP.
 
+**Diagnóstico JP de retratos (base `7b515b9`):** se incorporan fichas y referencias de `jp/card_diagnostics.py`, su prueba y el punto de observación de `jp/server.py`. El índice completo conserva su referencia congelada. El diagnóstico es optativo, de sólo lectura y no constituye una corrección visual. Cinco pruebas focalizadas con SQLite temporal y el esquema de login JP versionado superadas; no se ejecutó el cliente. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#diagnose-blank-portraits-opt-in).
+
 ## Uso mínimo (agentes y desarrolladores)
 
 1. Leer [README.md](README.md) y [coverage.json](index/coverage.json); comprobar si los blobs fuente cambiaron desde el commit base. Un commit solo documental no invalida el índice.

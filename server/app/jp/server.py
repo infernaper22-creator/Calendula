@@ -43,7 +43,7 @@ log = logging.getLogger("uma-server")
 from .. import dispatch as pipeline  # noqa: E402  (after logging, like main.py)
 from .. import scenarios  # noqa: E402
 from ..result_codes import refuse  # noqa: E402
-from . import arming, endpoints, features, keys, schema, story_ids, transport  # noqa: E402
+from . import arming, endpoints, features, keys, schema, story_ids, transport, card_diagnostics  # noqa: E402
 
 pipeline.HANDLERS.update(endpoints.HANDLERS)
 pipeline.HANDLERS.update(features.HANDLERS)
@@ -100,6 +100,7 @@ def finish(resp: dict, endpoint: str, payload: dict | None = None) -> dict:
     if (resp.get("data_headers") or {}).get("result_code", 1) == 1:
         features.succession.mark_unrecorded(resp.get("data"))
         features.profile_slots.fill(endpoint, resp)
+        card_diagnostics.observe("before_schema", endpoint, resp)
         resp = schema.conform(endpoint, resp, handled)
         story_ids.apply(resp)
     dh = resp.setdefault("data_headers", {})
@@ -194,6 +195,7 @@ def _process(endpoint, headers, decoded):
         payload = decoded.payload if isinstance(decoded.payload, dict) else {}
         with custom_support.request_context(headers, payload):
             resp = custom_support.project(handle(endpoint, payload, decoded.sid))
+            card_diagnostics.observe("wire", endpoint, resp)
     finally:
         endpoints.CURRENT_REQUEST.reset(token)
 

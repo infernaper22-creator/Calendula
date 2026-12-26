@@ -60,6 +60,61 @@ previous catalogue is retained and a warning is logged. The next successful
 login retries the query. This corrects stale metadata, not necessarily
 missing character portraits; validate those separately with the JP client.
 
+## Diagnose blank portraits (opt-in)
+
+The metadata refresh fixes stale login metadata, not necessarily blank card
+portraits. Do not edit the inventory or delete client resources to diagnose
+this. For a read-only comparison, select at most 12 numeric card IDs from the
+admin catalogue (one working owned card, one faulty owned card, and if
+possible one locked card), then start JP from the repository root:
+
+```powershell
+$env:UMA_JP_CARD_DIAGNOSTICS = "100701,114501,114601" # replace example IDs
+.\start-jp.ps1
+```
+
+If IDs are unknown, use `recent` instead to select a small oldest/newest
+sample from the login response. Explicit IDs are preferable for comparisons
+and for testing locked catalogue entries. Reopen the game, go to the list
+with the blank portrait, close the server, then extract the local lines:
+
+```powershell
+Select-String -Path .\server\logs\server_jp.log -SimpleMatch "[JP CARD META]" |
+    Select-Object -Last 4
+Remove-Item Env:UMA_JP_CARD_DIAGNOSTICS -ErrorAction SilentlyContinue
+```
+
+These lines report only selected card/character metadata before JP schema
+completion and just before response serialization, master rarity/dress
+references, and release membership. No account IDs, authentication headers
+or full account state are logged. Absence of a dress from the cloth list
+is diagnostic evidence only; it is not proof of a portrait failure or an
+instruction to grant an outfit. If the records agree, compare the local
+client's texture lookup/error log for the two card IDs. These API replies do
+not supply portrait textures.
+
+### Investigation status (2026-12-26)
+
+At source commit `7b515b9`, both JP captures have a successful HTTP status
+on `card/get_release_card_array`. The client resource header changed from
+`10020710:TQGECzfDiG9F` to `10021525:TRJ77bD8YjNt`, which agrees with
+the configured version; the user reported the symptom persisted. Both
+catalogue envelopes declare the same uncompressed length (1544 bytes).
+The encrypted capture does not establish whether the IDs or actual
+response login fields match. No graphics requests or texture errors are
+present in these local API captures.
+
+The seed and JP login schema use the same five basic owned-card fields as
+the shared gacha and admin creation paths. Shared shop/card-unlock persists
+a card without `create_time` (although it returns that time in the grant);
+JP schema completion inserts a captured default for absent timestamps.
+New character rows from these shared paths also omit JP-specific fields.
+Admin grants do not add card-specific clothes like the gacha path does;
+the shop grant advertises a cloth ID differently. These are source-level
+differences, not yet established causes of the blank portrait. The diagnostic
+does not change these paths, because no affected card ID or corresponding
+client texture lookup has been confirmed.
+
 ## Gacha files are shared with Global
 
 `gacha_banners.json` and `gacha_odds.json` are read from `server/data/`, not
