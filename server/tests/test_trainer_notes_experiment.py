@@ -47,7 +47,7 @@ class TrainerNotesExperimentTests(unittest.TestCase):
             self.assertIs(experiment.apply("load/index", refused, lambda: "1"), refused)
             token = region.CURRENT_REGION.set("jp")
             try:
-                self.assertIs(experiment.apply("load/index", self.original, lambda: "1"), self.original)
+                self.assertIs(experiment.apply("note/index", self.original, lambda: "1"), self.original)
             finally:
                 region.CURRENT_REGION.reset(token)
 
@@ -149,3 +149,98 @@ class TrainerNotesExperimentTests(unittest.TestCase):
         self.assertEqual(actual["a"]["release_card_array"], actual["baseline"]["release_card_array"])
         self.assertEqual(actual["b"]["release_card_array"], note_archive._release_card_array())
         self.assertEqual(actual["ab"]["release_card_array"], note_archive._release_card_array())
+
+
+    def test_jp_login_sync_is_independent_of_global_experiment(self):
+        before = copy.deepcopy(self.original)
+        with region.use_region("jp"), patch.object(
+            experiment.config, "get", side_effect=lambda key, default=None: {
+                "resource_version": "10021525:testJP", "trainer_notes_experiment": "baseline"
+            }.get(key, default)
+        ), patch.object(note_archive, "_release_card_array", return_value=[114501, 114601]):
+            def global_fallback():
+                self.fail("JP must not read the shared Global version fallback")
+            out = experiment.apply("load/index", self.original, global_fallback)
+            self.assertEqual(out["data"], dict(before["data"],
+                res_version="10021525:testJP", release_card_array=[114501, 114601]))
+            self.assertEqual(out["data_headers"], before["data_headers"])
+            self.assertEqual(self.original, before)
+            for endpoint in ("tool/start_session", "note/index", "note/trainer_note",
+                             "card/get_release_card_array", "gacha/index"):
+                self.assertIs(experiment.apply(endpoint, self.original, global_fallback), self.original)
+            refused = {"data_headers": {"result_code": 201}, "data": {}}
+            self.assertIs(experiment.apply("load/index", refused, global_fallback), refused)
+
+    def test_jp_missing_sources_retain_previous_metadata(self):
+        with region.use_region("jp"), patch.object(
+            note_archive, "_release_card_array", side_effect=RuntimeError
+        ):
+            for version in (None, "", " ", 123):
+                with self.subTest(version=version), patch.object(
+                    experiment.config, "get", return_value=version
+                ), self.assertLogs(experiment.log, level="WARNING"):
+                    out = experiment.apply("load/index", self.original, lambda: "10009000")
+                    self.assertEqual(out, self.original)
+            with patch.object(experiment.config, "get", return_value="10021525:testJP"):
+                out = experiment.apply("load/index", self.original, lambda: "10009000")
+                self.assertEqual(out["data"]["res_version"], "10021525:testJP")
+                self.assertEqual(out["data"]["release_card_array"],
+                                 self.original["data"]["release_card_array"])
+
+    def test_login_metadata_refresh_and_region_isolation(self):
+        import sqlite3
+        from contextlib import ExitStack
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import json
+
+        # Real config reload and real catalogue SQL against isolated test data.
+        with TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            files = {r: root / (r + ".json") for r in ("jp", "global")}
+            caches = {r: {} for r in files}
+            dbs = {r: sqlite3.connect(":memory:") for r in files}
+            for r, db in dbs.items():
+                stack.callback(db.close)
+                db.row_factory = sqlite3.Row
+                db.execute("CREATE TABLE card_data (id INTEGER PRIMARY KEY)")
+                db.executemany("INSERT INTO card_data VALUES (?)", [
+                    (100103,), (9000000,), (100701 if r == "global" else 114501,)
+                ])
+            def write_version(r, version):
+                files[r].write_text(json.dumps({
+                    "resource_version": version, "trainer_notes_experiment": "ab"
+                }), encoding="utf-8")
+            def location():
+                r = region.CURRENT_REGION.get()
+                return str(files[r]), caches[r]
+            def query(sql):
+                return dbs[region.CURRENT_REGION.get()].execute(sql).fetchall()
+            write_version("global", "10009000")
+            write_version("jp", "10021525:testJP")
+            stack.enter_context(patch.object(experiment.config, "_location", side_effect=location))
+            stack.enter_context(patch.object(master_data, "query", side_effect=query))
+            original = copy.deepcopy(self.original)
+            for r, version, ids in (
+                ("global", "10009000", [100701]),
+                ("jp", "10021525:testJP", [114501]),
+                ("global", "10009000", [100701]),
+            ):
+                with region.use_region(r):
+                    result = experiment.apply("load/index", self.original,
+                        lambda: experiment.config.resource_version("10000000"))
+                    self.assertEqual(result["data"], dict(original["data"],
+                        res_version=version, release_card_array=ids))
+            write_version("jp", "10021526:testJP-updated")
+            dbs["jp"].execute("INSERT INTO card_data VALUES (114601)")
+            with region.use_region("jp"):
+                result = experiment.apply("load/index", self.original, lambda: "10009000")
+                self.assertEqual(result["data"], dict(original["data"],
+                    res_version="10021526:testJP-updated",
+                    release_card_array=[114501, 114601]))
+            with region.use_region("global"):
+                result = experiment.apply("load/index", self.original,
+                    lambda: experiment.config.resource_version("10000000"))
+                self.assertEqual(result["data"], dict(original["data"],
+                    res_version="10009000", release_card_array=[100701]))
+            self.assertEqual(self.original, original)

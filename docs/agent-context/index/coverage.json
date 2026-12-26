@@ -1,12 +1,12 @@
 {
   "source_ref": "68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761",
   "python_files": 352,
-  "python_functions": 6552,
+  "python_functions": 6559,
   "functions_by_kind": {
     "admin": 281,
     "tool": 324,
     "runtime": 5534,
-    "test": 413
+    "test": 420
   },
   "auxiliary_files": 68,
   "auxiliary_candidates": 1323,
@@ -14,5 +14,13 @@
   "direct_test_reference_targets": 336,
   "errors": [],
   "input_files": 420,
-  "method": "Python AST; Rust/JS lexical candidates only; no runtime validation"
+  "method": "Python AST; Rust/JS lexical candidates only; no runtime validation",
+  "incremental_update": {
+    "paths": [
+      "server/app/trainer_notes_experiment.py",
+      "server/tests/test_trainer_notes_experiment.py"
+    ],
+    "base_head": "da1448f20015998cf830dc9a958873f5eac6e611",
+    "note": "Targeted AST refresh and affected reverse references only; source_ref remains the full-index baseline."
+  }
 }

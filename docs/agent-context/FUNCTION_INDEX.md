@@ -2,6 +2,8 @@
 
 **Fuente congelada:** `68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761`, rama main. Es un análisis estático del código, no una certificación de paridad con un cliente ni con otro servidor. El funcionamiento Global y JP es confirmado por el propietario; no se han ejecutado los clientes en esta auditoría.
 
+**Actualización incremental JP (base `da1448f`):** se actualizaron las fichas y referencias afectadas de `trainer_notes_experiment.py` y su prueba. La referencia congelada sigue siendo la del índice completo; no se ha regenerado el resto del árbol. El ajuste automático de `load/index` JP se documenta en [CONFIG_GUIDE_JP.md](../../server/CONFIG_GUIDE_JP.md#login-resource-metadata). Validación focalizada: 9 pruebas con SQLite temporal y módulos no pertinentes sustituidos; no se ejecutó el login integral con cuentas reales ni el cliente JP.
+
 ## Uso mínimo (agentes y desarrolladores)
 
 1. Leer [README.md](README.md) y [coverage.json](index/coverage.json); comprobar si los blobs fuente cambiaron desde el commit base. Un commit solo documental no invalida el índice.

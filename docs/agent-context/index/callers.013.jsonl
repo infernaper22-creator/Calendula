@@ -10,7 +10,7 @@
 {"callers":["server/app/handlers/idle_single_mode.py:314","server/app/idle_jobs.py:69","server/app/state.py:144","server/tests/test_delivery_b_functional.py:35","server/tests/test_idle_jobs.py:175"],"target":"server/app/state.py:95"}
 {"callers":["server/app/trainer_notes_experiment.py:28","server/app/trainer_notes_experiment.py:55"],"target":"server/app/trainer_notes_experiment.py:18"}
 {"callers":["server/app/trainer_notes_experiment.py:28","server/app/trainer_notes_experiment.py:55"],"target":"server/app/trainer_notes_experiment.py:23"}
-{"callers":["server/app/dispatch.py:496","server/tests/test_trainer_notes_experiment.py:24","server/tests/test_trainer_notes_experiment.py:40","server/tests/test_trainer_notes_experiment.py:54"],"target":"server/app/trainer_notes_experiment.py:28"}
+{"callers":["server/app/dispatch.py:496","server/tests/test_trainer_notes_experiment.py:154","server/tests/test_trainer_notes_experiment.py:174","server/tests/test_trainer_notes_experiment.py:190","server/tests/test_trainer_notes_experiment.py:24","server/tests/test_trainer_notes_experiment.py:40","server/tests/test_trainer_notes_experiment.py:54"],"target":"server/app/trainer_notes_experiment.py:28"}
 {"callers":["server/app/trainer_notes_experiment.py:55"],"target":"server/app/trainer_notes_experiment.py:50"}
 {"callers":["server/app/main.py:63","server/tests/test_trainer_notes_experiment.py:97"],"target":"server/app/trainer_notes_experiment.py:55"}
 {"callers":["server/app/training_formula.py:1026"],"target":"server/app/training_formula.py:1017"}

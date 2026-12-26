@@ -1,4 +1,4 @@
-"""Global-only, response-only Trainer Notes A/B experiment.
+"""Response-only login metadata: Global Trainer Notes A/B and automatic JP sync.
 
 No account state, ownership or profile unlocks are written here.
 """
@@ -26,23 +26,23 @@ def _successful(response):
 
 
 def apply(endpoint: str, response: dict, resource_version) -> dict:
-    """Replace only the selected login metadata fields on the wire copy."""
-    if (region.CURRENT_REGION.get() != "global" or endpoint != "load/index"
-            or not _successful(response)):
+    """Refresh JP login metadata; preserve the Global A/B selection."""
+    current = region.CURRENT_REGION.get()
+    if current not in ("global", "jp") or endpoint != "load/index" or not _successful(response):
         return response
-    selected = mode()
+    selected = "ab" if current == "jp" else mode()
     if selected == "baseline":
         return response
     data = dict(response["data"])
     if "a" in selected:
-        # Keep the protocol type (string). Never use the incoming RES-VER.
-        data["res_version"] = str(resource_version())
+        version = config.get("resource_version") if current == "jp" else str(resource_version())
+        if current == "global" or (isinstance(version, str) and version.strip()):
+            data["res_version"] = version
     if "b" in selected:
         from .handlers import note_archive
         try:
             data["release_card_array"] = note_archive._release_card_array()
         except Exception:
-            # Do not keep a user out of the game if its master is missing.
             log.warning("[TRAINER NOTES] release catalogue unavailable; retaining previous login list")
     return dict(response, data=data)
 

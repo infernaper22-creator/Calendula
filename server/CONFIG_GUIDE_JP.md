@@ -42,6 +42,24 @@ Meetings are out of scope for JP for now.
 | `limited_exchange_id` / `limited_exchange_force` | int \| null / bool | null / false | Selects one Limited Shop campaign; force ignores its campaign dates. |
 | `serial_codes` | object | `{}` | Serial codes the gift-code screen accepts (see `app/handlers/galleries.py`). |
 
+## Login resource metadata
+
+Every successful JP `load/index` reply refreshes `res_version` from the
+regional `resource_version` configuration and `release_card_array` from
+the active master via the same catalogue function as `note/index` and
+`card/get_release_card_array`. This is independent of Global's
+`trainer_notes_experiment` mode. Existing catalogue selection rules are
+unchanged.
+
+Keep the configured version, installed client resources and regional master
+compatible. There is no need to edit `seeds/load_index_fresh.json` or existing
+account snapshots. The adjustment changes the response only; it does not
+grant cards or change progress. If a valid configured version is unavailable,
+the previous login version is retained; if the catalogue query fails, the
+previous catalogue is retained and a warning is logged. The next successful
+login retries the query. This corrects stale metadata, not necessarily
+missing character portraits; validate those separately with the JP client.
+
 ## Gacha files are shared with Global
 
 `gacha_banners.json` and `gacha_odds.json` are read from `server/data/`, not
