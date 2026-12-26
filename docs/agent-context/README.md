@@ -2,6 +2,10 @@
 
 > Fuente: `infernaper22-creator/Calendula`, rama `main`, commit inspeccionado `e532eee66720ab95bf6b669d0ee650c552cc268a` (2026-12-26). **Índice de arquitectura, no auditoría exhaustiva de todas las funciones.** Código siempre prevalece. Si HEAD cambia, actualizar índice antes de usarlo.
 
+## Índice granular disponible
+
+Consulta [FUNCTION_INDEX.md](FUNCTION_INDEX.md) y [coverage.json](index/coverage.json). Utiliza `query_index.py` para resolver un símbolo, endpoint o sus llamadas sin leer el repositorio completo. El índice automático de definiciones Python está completo para su snapshot; paridad funcional no certificada.
+
 ## Lectura mínima para cualquier agente
 1. Leer este archivo y confirmar HEAD. Leer **solo** el archivo del subsistema que se va a intervenir; no consumir todo el repositorio.
 2. Global: `server/app/main.py` (FastAPI, transporte `crypto.py`); JP: `server/app/jp/server.py` (FastAPI, `jp/transport.py`/sesión/forma JP). Ambos llaman `server/app/dispatch.py` para lógica compartida.

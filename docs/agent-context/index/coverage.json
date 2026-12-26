@@ -1,0 +1,18 @@
+{
+  "source_ref": "68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761",
+  "python_files": 352,
+  "python_functions": 6552,
+  "functions_by_kind": {
+    "admin": 281,
+    "tool": 324,
+    "runtime": 5534,
+    "test": 413
+  },
+  "auxiliary_files": 68,
+  "auxiliary_candidates": 1323,
+  "route_entries": 699,
+  "direct_test_reference_targets": 336,
+  "errors": [],
+  "input_files": 420,
+  "method": "Python AST; Rust/JS lexical candidates only; no runtime validation"
+}
