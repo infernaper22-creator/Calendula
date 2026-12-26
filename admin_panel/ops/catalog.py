@@ -7,9 +7,10 @@ from __future__ import annotations
 import functools
 
 from app import master_data as M
+from app import card_potential
 
 from . import op
-from .common import APTITUDES, card_name, chara_name, region_name, skill_name, text
+from .common import APTITUDES, card_name, chara_name, region_name, skill_name, text, native_text
 
 SUPPORT_TYPES = {101: "speed", 105: "stamina", 102: "power", 103: "guts", 106: "wiz"}
 FACTOR_KINDS = {1: "blue", 2: "pink", 3: "green", 4: "white", 5: "race", 6: "scenario", 7: "other"}
@@ -57,6 +58,10 @@ def support_catalog() -> dict:
     levels: dict[int, list] = {}
     for r in M.query("SELECT rarity, level, total_exp FROM support_card_level ORDER BY rarity, level"):
         levels.setdefault(r["rarity"], []).append([r["level"], r["total_exp"]])
+    if region_name() == "jp":
+        for c in cards:
+            c["native_name"] = native_text(77, c["id"]) or native_text(6, c["chara_id"])
+            c["native_title"] = native_text(76, c["id"])
     return {"cards": cards, "limits": limits, "levels": levels}
 
 
@@ -78,7 +83,7 @@ def max_hint_level(talent_level: int) -> int:
 
 
 @functools.lru_cache(maxsize=1)
-def uma_catalog() -> dict:
+def _uma_catalog() -> dict:
     rar: dict[int, dict] = {}
     for r in M.query("SELECT * FROM card_rarity_data ORDER BY card_id, rarity"):
         rar.setdefault(r["card_id"], {})[r["rarity"]] = [r[a] for a in APTITUDES]
@@ -99,6 +104,20 @@ def uma_catalog() -> dict:
     talent = max_talent()
     return {"cards": cards, "aptitudes": list(APTITUDES), "max_talent": talent,
             "hint_caps": {t: max_hint_level(t) for t in range(1, talent + 1)}}
+
+def uma_catalog() -> dict:
+    """JP per-card caps are re-read so releases do not need a worker restart."""
+    base = _uma_catalog()
+    if region_name() != "jp":
+        return base
+    caps = card_potential.limits()
+    if caps is None:
+        caps = {}
+    cards = [{**c, "max_potential": caps.get(c["id"], 1),
+              "native_name": native_text(6, c["chara_id"]), "native_title": native_text(5, c["id"])}
+             for c in base["cards"]]
+    return {**base, "cards": cards, "max_talent": max((c["max_potential"] for c in cards), default=1)}
+
 
 
 @functools.lru_cache(maxsize=1)

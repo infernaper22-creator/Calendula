@@ -7,7 +7,7 @@ import logging
 import sqlite3
 from datetime import datetime
 
-from . import master_data, region
+from . import master_data, region, card_potential
 
 log = logging.getLogger("uma-server")
 _TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -156,6 +156,7 @@ def repair_login(full_state: dict, data: dict) -> None:
     if region.CURRENT_REGION.get() != "jp":
         return
     repair(full_state)
+    card_potential.repair(full_state)
     for wire_key, state_key in (("card_list", _CARD_KEY), ("chara_list", _CHARA_KEY),
                                 ("cloth_list", _CLOTH_KEY)):
         if wire_key in data and state_key in full_state:

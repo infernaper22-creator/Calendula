@@ -24,6 +24,7 @@ export const umasWin = {
     body.innerHTML = `<div class="pane-top" data-filters></div><div class="pane-scroll"><div class="cgrid"></div></div><div class="pane-foot" data-foot></div>`;
     const grid = body.querySelector(".cgrid"), top = body.querySelector("[data-filters]"), foot = body.querySelector("[data-foot]");
     const maxT = () => cat.umas.max_talent;
+    const cardMax = c => c?.max_potential ?? maxT();
 
     async function load() {
       try {
@@ -76,7 +77,7 @@ export const umasWin = {
       const q = f.q.trim().toLowerCase();
       const list = cat.umas.cards.filter((c) => {
         const o = owned.get(c.id);
-        if (q && !(`${c.name} ${c.title} ${c.id}`.toLowerCase().includes(q))) return false;
+        if (q && !(`${c.name} ${c.title} ${c.native_name || ""} ${c.native_title || ""} ${c.id}`.toLowerCase().includes(q))) return false;
         if (f.own === "owned" && !o) return false;
         if (f.own === "missing" && o) return false;
         if (f.base.length && !f.base.includes(c.default_rarity)) return false;
@@ -84,7 +85,7 @@ export const umasWin = {
         if (f.bonus.length && !f.bonus.every((i) => c.talent[i] > 0)) return false;
         for (let i = 0; i < 10; i++) if (f.apt[i] && c.apt[i] !== +f.apt[i]) return false;
         if (f.stars && (!o || (f.stars === "notmax" ? o.rarity >= c.max_rarity : o.rarity !== +f.stars))) return false;
-        if (f.pot && (!o || (f.pot === "notmax" ? o.talent >= maxT() : o.talent !== +f.pot))) return false;
+        if (f.pot && (!o || (f.pot === "notmax" ? o.talent >= cardMax(c) : o.talent !== +f.pot))) return false;
         if (f.hints) {
           if (!o) return false;
           const cap = hintCap(o.talent);
@@ -137,7 +138,8 @@ export const umasWin = {
 
     function renderFoot() {
       const n = sel.set.size;
-      const t = maxT();
+      const t = n ? Math.min(...cat.umas.cards.filter(c => sel.set.has(c.id)).map(cardMax)) : maxT();
+      if (bulk.pot !== "max" && +bulk.pot > t) bulk.pot = "max";
       foot.innerHTML = `<div class="act">
         <button class="btn primary sm" data-do="give" ${n ? "" : "disabled"} title="Add the selected umas you don't own, with the settings on the right">${icon("plus")} Give</button>
         <span class="grp">Stars <select data-b="stars">${opts([["", "keep"], ["max", "max"], ...[1, 2, 3, 4, 5].map((x) => [x, `${x}★`])], bulk.stars)}</select></span>
@@ -166,7 +168,7 @@ export const umasWin = {
       let d;
       try { d = await call("umas.detail", { card_id: id }); } catch (ex) { m.box.innerHTML = empty(esc(ex.message)); return; }
       const c = d.card, e = d.entry || { rarity: c.default_rarity, talent_level: 1 };
-      const st = { rarity: e.rarity, talent: e.talent_level, levels: Object.fromEntries(d.skills.map((s) => [s.skill_id, s.level])),
+      const st = { rarity: e.rarity, talent: c.max_potential == null ? e.talent_level : Math.min(e.talent_level, cardMax(c)), levels: Object.fromEntries(d.skills.map((s) => [s.skill_id, s.level])),
                    dropExtra: false };
       const ch = d.chara || {};
       const draw = () => {
@@ -179,7 +181,7 @@ export const umasWin = {
           <div class="ed-sec"><div class="section">Card</div><div class="ed-row">
             <label>Stars<span class="starpick">${[1, 2, 3, 4, 5].map((n) => `<button data-star="${n}" class="${n <= st.rarity ? "on" : ""}"
               ${n < c.default_rarity || n > c.max_rarity ? "disabled" : ""}>★</button>`).join("")}</span></label>
-            <label>Potential (awakening)<span class="seg">${Array.from({ length: maxT() }, (_, i) => i + 1).map((n) =>
+            <label>Potential (awakening)<span class="seg">${Array.from({ length: cardMax(c) }, (_, i) => i + 1).map((n) =>
               `<button data-pot="${n}" class="${n === st.talent ? "on" : ""}">${n}</button>`).join("")}</span></label>
             <label>Created<input type="text" class="sm" data-ct value="${esc(e.create_time || "")}" style="width:170px"></label>
           </div></div>

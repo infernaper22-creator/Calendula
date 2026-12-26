@@ -12,7 +12,7 @@ from app import master_data as M
 from app.handlers import gacha as gacha_handler
 
 from . import op
-from .common import chara_name, text, OpError
+from .common import chara_name, text, OpError, region_name
 
 
 def _config_file() -> dict:
@@ -28,7 +28,10 @@ def _config_file() -> dict:
 
 def _banner_art_catalog() -> dict:
     """Read the local GameTora import manifest; never performs network access."""
-    path = Path(__file__).resolve().parents[1] / "cache" / "gacha_sources" / "banner_art_manifest.json"
+    root = Path(__file__).resolve().parents[1] / "cache" / "gacha_sources"
+    if region_name() == "jp":
+        root = root / "jp"
+    path = root / "banner_art_manifest.json"
     try:
         with path.open("r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -83,6 +86,10 @@ def _banner_catalog() -> list[dict]:
                 cost_type=int(b.get("cost_type") or 0), cost_single=int(b.get("cost_single") or 0),
                 daily_pay_cost=int(b.get("daily_pay_cost") or 0),
             ))
+    if region_name() == "jp":
+        playable = set(gacha_handler.catalogue_banner_ids())
+        for banner in banners:
+            banner["selectable"] = banner["id"] in playable
     return banners
 
 
@@ -296,6 +303,13 @@ def _describe(gid: int, card_type: int, count: int, pickup_id=None, *,
               daily_pay_cost: int = 0, art_meta=None) -> dict:
     kind = "Support" if card_type == 2 else "Character"
     gacha_title = text(26, gid).strip()
+    pool_id = gid
+    if region_name() == "jp" and not count and M.has_column("gacha_data", "gacha_odds_id"):
+        ref = M.query_one("SELECT gacha_odds_id FROM gacha_data WHERE id=?", (gid,))
+        if ref and ref["gacha_odds_id"]:
+            pool_id = ref["gacha_odds_id"]
+            row = M.query_one("SELECT COUNT(*) AS n FROM gacha_available WHERE gacha_id=?", (pool_id,))
+            count = int(row["n"] or 0) if row else 0
 
     if pickup_ids is None:
         if pickup_id:
@@ -303,12 +317,12 @@ def _describe(gid: int, card_type: int, count: int, pickup_id=None, *,
         else:
             pickup_ids = [r["card_id"] for r in M.query(
                 "SELECT card_id FROM gacha_available WHERE gacha_id=? AND is_pickup=1 "
-                "ORDER BY rarity DESC, recommend_order DESC, card_id", (gid,))]
+                "ORDER BY rarity DESC, recommend_order DESC, card_id", (pool_id,))]
 
     art_meta = art_meta if isinstance(art_meta, dict) else {}
     effective_start = int(art_meta.get("start") or start_date or 0)
-    featured = _featured_entries(gid, card_type, pickup_ids, art_meta, effective_start)
-    featured_details = _featured_details(gid, card_type, pickup_ids, effective_start)
+    featured = _featured_entries(pool_id, card_type, pickup_ids, art_meta, effective_start)
+    featured_details = _featured_details(pool_id, card_type, pickup_ids, effective_start)
     featured_names = [item["name"] for item in featured]
     featured_labels = [
         f"{item['name']} (Alt. Outfit)" if item["alt_outfit"] else item["name"]
@@ -386,7 +400,7 @@ def set_visible(viewer, args):
             visible = sorted({int(x) for x in visible})
         except (TypeError, ValueError) as ex:
             raise OpError("Every banner ID must be an integer.") from ex
-        known = {b["id"] for b in _banner_catalog()}
+        known = {b["id"] for b in _banner_catalog() if b.get("selectable", True)}
         unknown = sorted(set(visible) - known)
         if unknown:
             raise OpError("Unknown banner IDs: " + ", ".join(map(str, unknown)))

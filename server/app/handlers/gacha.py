@@ -308,6 +308,12 @@ def _banner(gacha_id: int) -> dict | None:
         pool = [dict(r) for r in master_data.query(
             "SELECT card_id, rarity, odds, is_pickup FROM gacha_available WHERE gacha_id=?",
             (gacha_id,))]
+    if not pool and region.CURRENT_REGION.get() == "jp" and master_data.has_column("gacha_data", "gacha_odds_id"):
+        source = master_data.query_one("SELECT gacha_odds_id FROM gacha_data WHERE id=?", (gacha_id,))
+        if source and source["gacha_odds_id"]:
+            pool = [dict(r) for r in master_data.query(
+                "SELECT card_id, rarity, odds, is_pickup FROM gacha_available WHERE gacha_id=?",
+                (source["gacha_odds_id"],))]
     b.update({"gacha_id": gacha_id, "pool": pool,
               "card_type": (cfg or {}).get("card_type", b.get("card_type", 1)),
               "single_cost": (cfg or {}).get("single_cost", _SINGLE_COST),
@@ -573,13 +579,37 @@ def _visible_gacha_ids() -> set[int] | None:
         log.warning("client_config.json visible_gacha_ids is not a list; ignoring it")
         return None
     try:
-        return {int(value) for value in raw}
+        ids = {int(value) for value in raw}
+        if region.CURRENT_REGION.get() == "jp" and ids and master_data.has_table("gacha_stepup"):
+            # A selected ladder is one offer; its later rungs must remain
+            # drawable after the JP index adapter advances the current step.
+            ladders = master_data.query("SELECT stepup_id, target_gacha_id FROM gacha_stepup")
+            groups = {r["stepup_id"] for r in ladders
+                      if r["stepup_id"] in ids or r["target_gacha_id"] in ids}
+            ids.update(r["target_gacha_id"] for r in ladders if r["stepup_id"] in groups)
+            ids.update(groups)
+        return ids
     except (TypeError, ValueError):
         log.warning("client_config.json visible_gacha_ids contains a non-integer; ignoring it")
         return None
 
 
 SEEN_BANNERS_KEY = "local_seen_banner_ids"
+
+
+def catalogue_banner_ids() -> list[int]:
+    """JP includes offers whose real pool is referenced through gacha_odds_id."""
+    if region.CURRENT_REGION.get() == "jp" and master_data.has_column("gacha_data", "gacha_odds_id"):
+        rows = master_data.query(
+            "SELECT DISTINCT g.id FROM gacha_data g JOIN gacha_available a "
+            "ON a.gacha_id=g.id OR a.gacha_id=g.gacha_odds_id ORDER BY g.id")
+    else:
+        rows = master_data.query(
+            "SELECT DISTINCT g.id AS id FROM gacha_data g "
+            "JOIN gacha_available a ON a.gacha_id = g.id ORDER BY g.id")
+    ids = [r["id"] for r in rows]
+    ids += [int(g) for g in _banner_config() if int(g) not in ids]
+    return ids
 
 
 def visible_banner_ids(full_state: dict) -> list[int]:
@@ -590,11 +620,9 @@ def visible_banner_ids(full_state: dict) -> list[int]:
     # to hide the rest (132 banners across the game's history are pullable).
     # Config overrides are additive: a custom gacha_id not in master still
     # shows up.
-    ids = [r["id"] for r in master_data.query(
-        "SELECT DISTINCT g.id AS id FROM gacha_data g "
-        "JOIN gacha_available a ON a.gacha_id = g.id ORDER BY g.id")]
-    ids += [int(g) for g in _banner_config() if int(g) not in ids]
-    ids = ids or [30110, 30111]
+    ids = catalogue_banner_ids()
+    if region.CURRENT_REGION.get() != "jp":
+        ids = ids or [30110, 30111]
     visible_ids = _visible_gacha_ids()
     # An explicit panel selection is authoritative: historic banners can be
     # selected from the complete master-data catalogue, regardless of dates.

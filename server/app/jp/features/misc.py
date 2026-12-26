@@ -206,9 +206,11 @@ def handle_gacha_index(payload: dict) -> dict:
     data = resp.get("data")
     if not isinstance(data, dict):
         return resp
-    listed = {g["id"] for g in data.get("gacha_info_list") or []}
     full_state = state_store.get_state(payload["viewer_id"]) or {}
     stepup.decorate_index(full_state, data)
+    listed = {g["id"] for g in data.get("gacha_info_list") or []}
+    if gacha._visible_gacha_ids() is not None:
+        gacha.log.info("JP gacha/index effective banner IDs: %s", sorted(listed))
     data["gacha_select_pickup_info_array"] = [
         copy.deepcopy(info) for gid, info in (full_state.get(PICKUP_KEY) or {}).items()
         if int(gid) in listed]

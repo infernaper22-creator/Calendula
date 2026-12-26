@@ -83,11 +83,19 @@ def _texts(category: int, prefer_english: bool) -> dict:
                     "SELECT [index], text FROM text_data WHERE category=?", (category,)):
                 if int(index) in out and label and label.strip():
                     out[int(index)] = label
+        from . import jp_labels
+        for index, label in jp_labels.labels().get(category, {}).items():
+            if index in out and not jp_labels.english(out[index]):
+                out[index] = label
     return out
 
 
 def texts(category: int) -> dict:
     return _texts(category, _prefer_english)
+
+
+def native_text(category: int, index) -> str:
+    return _texts(category, False).get(index, "")
 
 
 def text(category: int, index, default: str = "") -> str:

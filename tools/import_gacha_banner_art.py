@@ -255,8 +255,32 @@ def special_gacha_rows() -> list[dict]:
         return []
 
 
+def jp_master_rows(master: Path) -> list[dict]:
+    """Only use artwork IDs associated with real banners in the JP master."""
+    with sqlite3.connect(master.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("""
+            SELECT g.id, g.start_date, g.end_date, b.banner_image_id, b.banner_id
+            FROM gacha_data g LEFT JOIN banner_data b
+            ON b.transition=g.id AND b.type=1 ORDER BY g.id, b.priority DESC
+        """).fetchall()
+    result = {}
+    for r in rows:
+        gid = int(r["id"])
+        row = result.setdefault(gid, {"id": gid, "start": int(r["start_date"] or 0),
+                                     "end": int(r["end_date"] or 0), "types": [],
+                                     "featured_cards": [], "featured_characters": [], "image_ids": []})
+        image = int(r["banner_image_id"] or r["banner_id"] or 0)
+        if image > 0 and image not in row["image_ids"]:
+            row["image_ids"].append(image)
+    return [r for r in result.values() if r["image_ids"]]
+
+
 def main() -> int:
+    global CACHE_ROOT, ART_ROOT, MANIFEST, IMAGE_BASE
     ap = argparse.ArgumentParser(description="Importa ilustraciones de banners Global desde los IDs reales de GameTora.")
+    ap.add_argument("--region", choices=("global", "jp"), default="global")
+    ap.add_argument("--master", type=Path, help="ruta a master.mdb JP (solo lectura)")
     ap.add_argument("--dry-run", action="store_true", help="descubre IDs y muestra URLs; no descarga imágenes")
     ap.add_argument("--auto", action="store_true", help="modo de sincronización automática desde el actualizador del servidor")
     ap.add_argument("--limit", type=int, default=10, help="máximo de intentos de imagen por ejecución (1-20)")
@@ -270,40 +294,56 @@ def main() -> int:
     if args.delay < 3:
         ap.error("--delay no puede ser inferior a 3 segundos")
 
+    if args.region == "jp":
+        if args.master is None or not args.master.is_file():
+            ap.error("--region jp requiere --master con el master.mdb JP")
+        CACHE_ROOT = CACHE_ROOT / "jp"
+        ART_ROOT = ART_ROOT / "jp"
+        MANIFEST = CACHE_ROOT / "banner_art_manifest.json"
+        # JP history uses the unlocalized image prefix, not Global's /en/.
+        IMAGE_BASE = "https://gametora.com/images/umamusume/gacha/img_bnr_gacha_"
     CACHE_ROOT.mkdir(parents=True, exist_ok=True)
     ART_ROOT.mkdir(parents=True, exist_ok=True)
-    print("UmamusumePS — importador de banners GameTora Global v8")
+    print("UmamusumePS — importador regional de banners GameTora")
     print("Modo automático de baja frecuencia." if args.auto else "Modo manual; el panel nunca realiza peticiones externas.")
     last_request: list[float] = []
-    try:
-        source_manifest = fetch_json_doc("manifest", SOURCE_MANIFEST_URL, args.refresh_sources, args.delay, last_request)
-        if not isinstance(source_manifest, dict):
-            raise RuntimeError("manifiesto GameTora inesperado.")
-        hashes = source_manifest
-        docs = {}
-        for key in DATA_KEYS:
-            digest = hashes.get(key)
-            if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{8,64}", digest):
-                raise RuntimeError(f"el manifiesto no contiene un hash válido para {key}; se detiene sin descargar imágenes.")
-            url = f"{DATA_BASE}{key}.{digest}.json"
-            docs[key] = fetch_json_doc(key, url, args.refresh_sources, args.delay, last_request)
-    except RuntimeError as exc:
-        print(f"[STOP] {exc}")
-        return 2
+    if args.region == "jp":
+        try:
+            rows = jp_master_rows(args.master)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            print(f"[STOP] JP master: {exc}")
+            return 2
+        n_char = n_sup = char_links = support_links = 0
+    else:
+        try:
+            source_manifest = fetch_json_doc("manifest", SOURCE_MANIFEST_URL, args.refresh_sources, args.delay, last_request)
+            if not isinstance(source_manifest, dict):
+                raise RuntimeError("manifiesto GameTora inesperado.")
+            hashes = source_manifest
+            docs = {}
+            for key in DATA_KEYS:
+                digest = hashes.get(key)
+                if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{8,64}", digest):
+                    raise RuntimeError(f"el manifiesto no contiene un hash válido para {key}; se detiene sin descargar imágenes.")
+                url = f"{DATA_BASE}{key}.{digest}.json"
+                docs[key] = fetch_json_doc(key, url, args.refresh_sources, args.delay, last_request)
+        except RuntimeError as exc:
+            print(f"[STOP] {exc}")
+            return 2
 
-    banners: dict[int, dict] = {}
-    n_char = extract_history_banners(docs["en/gacha/char-standard"], "character", banners)
-    n_sup = extract_history_banners(docs["en/gacha/support-standard"], "support", banners)
-    char_cards = build_card_lookup(docs["character-cards"], "card_id")
-    support_cards = build_card_lookup(docs["support-cards"], "support_id")
-    char_links = extract_card_banner_map(docs["gacha/char_banners"], "card_id", char_cards, "character", banners)
-    support_links = extract_card_banner_map(docs["gacha/support_banners"], "support_id", support_cards, "support", banners)
+        banners: dict[int, dict] = {}
+        n_char = extract_history_banners(docs["en/gacha/char-standard"], "character", banners)
+        n_sup = extract_history_banners(docs["en/gacha/support-standard"], "support", banners)
+        char_cards = build_card_lookup(docs["character-cards"], "card_id")
+        support_cards = build_card_lookup(docs["support-cards"], "support_id")
+        char_links = extract_card_banner_map(docs["gacha/char_banners"], "card_id", char_cards, "character", banners)
+        support_links = extract_card_banner_map(docs["gacha/support_banners"], "support_id", support_cards, "support", banners)
 
-    rows = sorted(banners.values(), key=lambda x: (x.get("start") or 0, x["id"]))
-    known_ids = {int(row["id"]) for row in rows}
-    for special in special_gacha_rows():
-        if int(special["id"]) not in known_ids:
-            rows.append(special)
+        rows = sorted(banners.values(), key=lambda x: (x.get("start") or 0, x["id"]))
+        known_ids = {int(row["id"]) for row in rows}
+        for special in special_gacha_rows():
+            if int(special["id"]) not in known_ids:
+                rows.append(special)
     rows.sort(key=lambda x: (x.get("start") or 0, x["id"]))
     for row in rows:
         row["types"] = sorted(row["types"])
@@ -314,7 +354,7 @@ def main() -> int:
     if args.end_id is not None:
         rows = [r for r in rows if r["id"] <= args.end_id]
 
-    print(f"[CATALOG] {len(rows)} banners Global (incluye pools especiales con artwork asociado) | character-history={n_char}, support-history={n_sup}.")
+    print(f"[CATALOG] {len(rows)} banners {args.region} (incluye pools especiales con artwork asociado) | character-history={n_char}, support-history={n_sup}.")
     print(f"[LINKS] featured-card associations: character={char_links}, support={support_links}.")
     missing = []
     for row in rows:
@@ -390,7 +430,9 @@ def main() -> int:
             print(f"[MISS] {row['id']}: no se encontró artwork en sus IDs candidatos (se recordará durante 30 días).")
             continue
         target = ART_ROOT / f"{row['id']}.png"
-        target.write_bytes(data)
+        temp = target.with_suffix(".png.tmp")
+        temp.write_bytes(data)
+        temp.replace(target)
         dims = png_dimensions(data)
         row["local_file"] = target.name
         row["source_url"] = used_url
@@ -408,7 +450,7 @@ def main() -> int:
     for row in rows:
         if row.get("local_file"):
             out_entries.setdefault(str(row["id"]), row)
-    out_manifest["source"] = "GameTora Global gacha history + banner/card mapping JSON + local special gacha IDs"
+    out_manifest["source"] = ("JP master banner associations + GameTora JP image source" if args.region == "jp" else "GameTora Global gacha history + banner/card mapping JSON + local special gacha IDs")
     out_manifest["image_pattern"] = IMAGE_BASE + "{banner_id:05d}.png"
     out_manifest["updated_at"] = utc_now()
     out_manifest["banners"] = out_entries

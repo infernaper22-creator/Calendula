@@ -214,7 +214,7 @@
 {"callers":["server/app/handlers/cards.py:115","server/app/handlers/cards.py:122","server/app/handlers/cards.py:130","server/app/handlers/cards.py:631","server/app/handlers/cards.py:754","server/app/handlers/cards.py:902"],"target":"server/app/handlers/cards.py:111"}
 {"callers":["server/app/handlers/cards.py:130","server/app/handlers/cards.py:252","server/app/handlers/cards.py:330","server/app/handlers/cards.py:754"],"target":"server/app/handlers/cards.py:115"}
 {"callers":["server/app/handlers/cards.py:466","server/app/handlers/cards.py:527","server/app/handlers/cards.py:564","server/app/handlers/cards.py:816","server/app/handlers/cards.py:843"],"target":"server/app/handlers/cards.py:122"}
-{"callers":["admin_panel/ops/catalog.py:75","server/app/handlers/cards.py:330"],"target":"server/app/handlers/cards.py:303"}
+{"callers":["admin_panel/ops/catalog.py:80","server/app/handlers/cards.py:330"],"target":"server/app/handlers/cards.py:303"}
 {"callers":["server/app/handlers/cards.py:330"],"target":"server/app/handlers/cards.py:307"}
 {"callers":["server/app/handlers/cards.py:426"],"target":"server/app/handlers/cards.py:400"}
 {"callers":["admin.py:474","server/app/handlers/cards.py:527","server/app/handlers/single_mode_team.py:881","server/app/jp/features/support_cards.py:44"],"target":"server/app/handlers/cards.py:509"}

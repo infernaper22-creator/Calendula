@@ -1,10 +1,10 @@
-{"callers":["server/tests/test_jp_card_metadata.py:175"],"target":"admin_panel/ops/umas.py:116"}
-{"callers":["server/tests/test_jp_card_metadata.py:175"],"target":"admin_panel/ops/umas.py:167"}
+{"callers":["server/tests/test_jp_card_metadata.py:175","server/tests/test_jp_panel_metadata.py:70"],"target":"admin_panel/ops/umas.py:116"}
+{"callers":["server/tests/test_jp_card_metadata.py:175","server/tests/test_jp_panel_metadata.py:70"],"target":"admin_panel/ops/umas.py:173"}
 {"callers":["server/app/handlers/load.py:555","server/tests/test_jp_card_metadata.py:120","server/tests/test_jp_card_metadata.py:202"],"target":"server/app/card_metadata.py:154"}
-{"callers":["admin_panel/ops/umas.py:116","admin_panel/ops/umas.py:167","server/app/handlers/gacha.py:444","server/app/handlers/shop.py:218","server/tests/test_jp_card_metadata.py:111","server/tests/test_jp_card_metadata.py:18","server/tests/test_jp_card_metadata.py:85","server/tests/test_jp_card_metadata.py:98"],"target":"server/app/card_metadata.py:19"}
+{"callers":["admin_panel/ops/umas.py:116","admin_panel/ops/umas.py:173","server/app/handlers/gacha.py:450","server/app/handlers/shop.py:218","server/tests/test_jp_card_metadata.py:111","server/tests/test_jp_card_metadata.py:18","server/tests/test_jp_card_metadata.py:85","server/tests/test_jp_card_metadata.py:98"],"target":"server/app/card_metadata.py:19"}
 {"callers":["server/app/card_metadata.py:72"],"target":"server/app/card_metadata.py:25"}
 {"callers":["server/app/card_metadata.py:72"],"target":"server/app/card_metadata.py:34"}
 {"callers":["server/app/card_metadata.py:64","server/app/card_metadata.py:72"],"target":"server/app/card_metadata.py:38"}
 {"callers":["server/app/card_metadata.py:64","server/app/card_metadata.py:72"],"target":"server/app/card_metadata.py:54"}
-{"callers":["server/app/handlers/gacha.py:425"],"target":"server/app/card_metadata.py:64"}
-{"callers":["admin_panel/ops/umas.py:116","admin_panel/ops/umas.py:167","server/app/card_metadata.py:154","server/app/handlers/gacha.py:444","server/app/handlers/shop.py:218","server/tests/test_jp_card_metadata.py:111","server/tests/test_jp_card_metadata.py:120","server/tests/test_jp_card_metadata.py:130","server/tests/test_jp_card_metadata.py:68","server/tests/test_jp_card_metadata.py:85","server/tests/test_jp_card_metadata.py:98"],"target":"server/app/card_metadata.py:72"}
+{"callers":["server/app/handlers/gacha.py:431"],"target":"server/app/card_metadata.py:64"}
+{"callers":["admin_panel/ops/umas.py:116","admin_panel/ops/umas.py:173","server/app/card_metadata.py:154","server/app/handlers/gacha.py:450","server/app/handlers/shop.py:218","server/tests/test_jp_card_metadata.py:111","server/tests/test_jp_card_metadata.py:120","server/tests/test_jp_card_metadata.py:130","server/tests/test_jp_card_metadata.py:68","server/tests/test_jp_card_metadata.py:85","server/tests/test_jp_card_metadata.py:98"],"target":"server/app/card_metadata.py:72"}

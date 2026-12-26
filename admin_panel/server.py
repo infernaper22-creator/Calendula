@@ -126,12 +126,16 @@ class Handler(BaseHTTPRequestHandler):
             # tools/import_gacha_banner_art.py. Restrict IDs and paths so this
             # endpoint cannot be used to read arbitrary files.
             parts = path.strip("/").split("/")
-            if len(parts) != 2 or not parts[1].isdigit():
+            jp = len(parts) == 3 and parts[1] == "jp"
+            if not (len(parts) == 2 or jp) or not parts[-1].isdigit():
                 return self._send(404, b"no banner art", "text/plain")
-            banner_id = int(parts[1])
+            banner_id = int(parts[-1])
             if not (10000 <= banner_id <= 19999 or 20000 <= banner_id <= 29999 or 30000 <= banner_id <= 39999 or 50000 <= banner_id <= 59999):
                 return self._send(404, b"no banner art", "text/plain")
-            art_root = (Path(__file__).resolve().parent / "cache" / "icons" / "banner").resolve()
+            art_root = Path(__file__).resolve().parent / "cache" / "icons" / "banner"
+            if jp:
+                art_root = art_root / "jp"
+            art_root = art_root.resolve()
             art_file = (art_root / f"{banner_id}.png").resolve()
             if art_file.parent != art_root or not art_file.is_file():
                 return self._send(404, b"no banner art", "text/plain", "no-store")

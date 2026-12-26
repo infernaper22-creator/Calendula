@@ -62,7 +62,7 @@ export const gachaWin = {
       try {
         data = await call("gacha.list", {}, { viewer: null });
         defaultMode = data.visible_ids === null;
-        selected = new Set(data.visible_ids || data.banners.map((b) => b.id));
+        selected = new Set((data.visible_ids || data.banners.map(b => b.id)).filter(id => data.banners.some(b => b.id === id && b.selectable !== false)));
         render();
       } catch (ex) {
         body.innerHTML = `<div class="pane-scroll"><div class="empty">${esc(ex.message)}</div></div>`;
@@ -151,19 +151,19 @@ export const gachaWin = {
         </div>
         <div class="pane-scroll"><div class="gacha-banner-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;padding:10px 12px 14px;align-items:start">
           ${list.map((b) => {
-            const checked = defaultMode || selected.has(b.id);
+            const checked = b.selectable !== false && (defaultMode || selected.has(b.id));
             const label = b.name || b.gacha_title || `${b.kind} banner`;
             const start = dateLabel(b.start_date), end = dateLabel(b.end_date);
             const dates = start ? `${start}${end ? ` – ${end}` : ""}` : "";
             return `<div class="gacha-banner-card ${checked ? "on" : ""}" style="display:flex;flex-direction:column;min-width:0;gap:7px;padding:9px;border:1px solid ${checked ? "var(--accent)" : "var(--line)"};border-radius:11px;background:var(--panel);overflow:hidden">
-              <img src="/banner-art/${b.id}" alt="" loading="lazy" onerror="this.hidden=true" style="display:block;width:100%;aspect-ratio:512/188;object-fit:contain;border-radius:6px;background:var(--panel-2)">
+              <img src="/banner-art/${store.region === "jp" ? "jp/" : ""}${b.id}" alt="" loading="lazy" onerror="this.hidden=true" style="display:block;width:100%;aspect-ratio:512/188;object-fit:contain;border-radius:6px;background:var(--panel-2)">
               <span style="display:block;min-width:0;padding:0 2px"><b title="${esc(label)}" style="display:block;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" aria-label="${esc(label)}">${esc(label)}</b>
                 <span class="faint" style="display:block;margin-top:4px;font-size:11px">${esc(b.kind)} · #${b.id}${b.pickup_ids?.length > 1 ? ` · ${b.pickup_ids.length} featured` : b.pickup_id ? ` · Pickup ${b.pickup_id}` : ""}</span>
                 ${dates ? `<span class="faint" style="display:block;margin-top:3px;font-size:11px">${esc(dates)}</span>` : ""}
               </span>
               <span class="faint" style="font-size:11px;margin-top:auto">${b.cards} cards</span>
               <div style="display:flex;gap:7px;align-items:center;margin-top:3px">
-                <button type="button" class="btn sm gacha-activate" data-toggle-banner="${b.id}" aria-pressed="${checked}">${checked ? "Activado" : "Activar"}</button>
+                <button type="button" class="btn sm gacha-activate" data-toggle-banner="${b.id}" aria-pressed="${checked}" ${b.selectable === false ? "disabled" : ""}>${b.selectable === false ? "Sin pool" : checked ? "Activado" : "Activar"}</button>
                 <button type="button" class="btn sm" data-details="${b.id}">Detalles</button>
               </div>
             </div>`;
@@ -199,18 +199,18 @@ export const gachaWin = {
       }
       if (e.target.closest("[data-modal-panel]")) return;
       const toggle = e.target.closest("[data-toggle-banner]");
-      if (toggle && !busy) {
+      if (toggle && !busy && !toggle.disabled) {
         const id = Number(toggle.dataset.toggleBanner);
-        if (defaultMode) { defaultMode = false; selected = new Set(data.banners.map((item) => item.id)); }
+        if (defaultMode) { defaultMode = false; selected = new Set(data.banners.filter(item => item.selectable !== false).map(item => item.id)); }
         if (selected.has(id)) selected.delete(id); else selected.add(id);
         render();
         return;
       }
       const b = e.target.closest("[data-a]");
       if (!b || busy) return;
-      if (b.dataset.a === "all") { defaultMode = false; selected = new Set(data.banners.map((x) => x.id)); render(); }
+      if (b.dataset.a === "all") { defaultMode = false; selected = new Set(data.banners.filter(x => x.selectable !== false).map(x => x.id)); render(); }
       if (b.dataset.a === "none") { defaultMode = false; selected.clear(); render(); }
-      if (b.dataset.a === "reset") { defaultMode = true; selected = new Set(data.banners.map((x) => x.id)); render(); }
+      if (b.dataset.a === "reset") { defaultMode = true; selected = new Set(data.banners.filter(x => x.selectable !== false).map(x => x.id)); render(); }
       if (b.dataset.a === "save") {
         busy = true; render();
         try {

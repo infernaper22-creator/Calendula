@@ -8,6 +8,8 @@
 
 **Corrección de metadatos de cartas JP (base `4cfa1d7`):** se actualizan fichas de `card_metadata.py`, `handlers/load.py`, `handlers/gacha.py`, `handlers/shop.py`, `admin_panel/ops/umas.py` y la prueba focalizada; se remapean referencias inversas y rutas afectadas. El índice completo conserva su referencia congelada y no se regeneran fichas de funciones ajenas. Reparación idempotente sobre cartas ya poseídas, sin alterar su rareza, talento o progreso, y solo JP. Validación: 14 pruebas focalizadas (incluidas las 5 de diagnóstico); sin cliente real. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#jp-owned-card-metadata-repair-2026-12-26).
 
+**Panel JP (base `16e46bd`):** se actualizan fichas del potencial regional, normalización de login, panel/catálogos/etiquetas, gacha, adaptador JP, importador de imágenes y launcher, con referencias inversas y rutas afectadas. El índice completo conserva su referencia congelada; no se regeneran fichas ajenas. 18 pruebas focalizadas superadas (4 nuevas y 14 anteriores); sin cliente real ni descarga real de artwork. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#jp-panel-per-card-potential-english-labels-and-banner-selection).
+
 ## Uso mínimo (agentes y desarrolladores)
 
 1. Leer [README.md](README.md) y [coverage.json](index/coverage.json); comprobar si los blobs fuente cambiaron desde el commit base. Un commit solo documental no invalida el índice.

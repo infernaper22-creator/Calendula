@@ -418,6 +418,7 @@ def main() -> None:
     global ASSUME_YES
     ap = argparse.ArgumentParser(description="Set up and start the UmaPS server.")
     ap.add_argument("--region", choices=REGIONS, required=True)
+    ap.add_argument("--sync-jp-banner-art", action="store_true", help="opt-in JP panel artwork refresh (community source)")
     ap.add_argument("--no-admin", action="store_true", help="don't start the admin panel")
     ap.add_argument("--reset-venv", action="store_true", help="recreate server/.venv from scratch")
     ap.add_argument("--reload", action="store_true", help="dev only: restart on code edits")
@@ -456,6 +457,14 @@ def main() -> None:
         f"{report['config']['resource_version']}")
     say("  Local integrity only: confirm the selected region and client version independently.")
     refresh_private_master(args.region)
+    if args.region == "jp" and args.sync_jp_banner_art:
+        tool = ROOT / "tools" / "import_gacha_banner_art.py"
+        try:
+            subprocess.run([str(VENV_PY), str(tool), "--region", "jp", "--master",
+                            os.environ["MASTER_MDB_PATH"], "--auto", "--limit", "10",
+                            "--delay", "3"], cwd=ROOT, timeout=240, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            say(f"  JP banner artwork refresh skipped: {exc}")
     start(args.region, info, key, cert, args.reload, not (args.no_admin or args.reload))
 
 

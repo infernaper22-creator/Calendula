@@ -1,19 +1,19 @@
 {
   "source_ref": "68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761",
-  "python_files": 356,
-  "python_functions": 6591,
+  "python_files": 359,
+  "python_functions": 6607,
   "functions_by_kind": {
-    "admin": 281,
-    "tool": 324,
-    "runtime": 5550,
-    "test": 436
+    "admin": 288,
+    "tool": 325,
+    "runtime": 5553,
+    "test": 441
   },
   "auxiliary_files": 68,
   "auxiliary_candidates": 1323,
   "route_entries": 699,
   "direct_test_reference_targets": 340,
   "errors": [],
-  "input_files": 424,
+  "input_files": 427,
   "method": "Python AST; Rust/JS lexical candidates only; no runtime validation",
   "incremental_update": {
     "paths": [
@@ -41,6 +41,25 @@
       "server/app/handlers/load.py",
       "server/app/card_metadata.py",
       "server/tests/test_jp_card_metadata.py"
+    ],
+    "note": "Targeted function/module refresh, remapped reverse and route references; full-index baseline unchanged. Unrelated function fichas were not rebuilt."
+  },
+  "incremental_update_jp_panel": {
+    "base_head": "16e46bd285494a6c86f2caf11aca38e44ea8a77e",
+    "paths": [
+      "admin_panel/ops/catalog.py",
+      "admin_panel/ops/common.py",
+      "admin_panel/ops/gacha.py",
+      "admin_panel/ops/jp_labels.py",
+      "admin_panel/ops/umas.py",
+      "admin_panel/server.py",
+      "server/app/card_metadata.py",
+      "server/app/card_potential.py",
+      "server/app/handlers/gacha.py",
+      "server/app/jp/features/misc.py",
+      "server/launcher.py",
+      "server/tests/test_jp_panel_metadata.py",
+      "tools/import_gacha_banner_art.py"
     ],
     "note": "Targeted function/module refresh, remapped reverse and route references; full-index baseline unchanged. Unrelated function fichas were not rebuilt."
   }

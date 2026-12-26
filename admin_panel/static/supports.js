@@ -57,7 +57,7 @@ export const supportsWin = {
       const q = f.q.trim().toLowerCase();
       const list = cat.supports.cards.filter((c) => {
         const o = owned.get(c.id);
-        if (q && !(`${c.name} ${c.title} ${c.id}`.toLowerCase().includes(q))) return false;
+        if (q && !(`${c.name} ${c.title} ${c.native_name || ""} ${c.native_title || ""} ${c.id}`.toLowerCase().includes(q))) return false;
         if (f.types.length && !f.types.includes(c.type)) return false;
         if (f.rar.length && !f.rar.includes(c.rarity)) return false;
         if (f.own === "owned" && !o) return false;
