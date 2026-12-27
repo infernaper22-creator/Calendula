@@ -267,31 +267,94 @@ unverified; no client or installed master is modified.
 
 The launcher listens on `https://127.0.0.1:8444` and the existing JP
 side channel normally uses local port 8090. The plugin's legacy default
-URL is different (`https://127.0.0.2`, port 443); its actual configured
-URL is not visible from the repository. While the JP server is running,
-run this from a second PowerShell window:
+URL is different; the saved address must match the running listener.
+While JP is running, use a second PowerShell window:
 
 ```powershell
 .\start-jp.ps1 --diagnose-jp-connection
 ```
 
-Run it once with Fiddler closed and once with Fiddler open. If the
-Hachimi configuration is elsewhere, pass its actual path using
-`--redirect-config "C:\path\to\redirect.cfg"`.
-The command does not start another server. It checks TCP, verifies the
-direct TLS peer against `server/certs/jp.cert.pem` (including hostname and
-certificate identity), sends a harmless GET /, checks port 8090 and reports
-proxy flags and whether the saved redirect address matches the listener.
-It does not read account credentials, modify proxy settings or trust stores,
-disable TLS verification, send an official API request, or edit the plugin.
+With the same server process running, collect one report with Fiddler
+closed, one open, and one closed again. Do not restart the server between
+reports. Use `--redirect-config "C:\path\to\redirect.cfg"` if necessary.
 
-If direct TLS succeeds with Fiddler closed (HTTP 404 or 405 is fine), the
-local server listener and its certificate are functioning; that does not
-prove Unity is using the same route. Compare the proxy indicators and
-redirect config, then check the server log for arriving client requests.
-If direct TLS fails, the reported TCP/certificate error narrows the cause.
-A definitive Windows/client-side cause has not been demonstrated remotely.
+The read-only command does not start a second server. It performs three
+independent direct HTTPS requests to GET /; no API payload is sent.
+Each sample reports TCP, certificate identity/hostname verification,
+HTTP status, elapsed milliseconds by phase, and the final stage.
+TCP and TLS each have a 3-second timeout; HTTP has an independent
+10-second total send/read deadline. Three attempts can take approximately
+48 seconds in the worst case, plus the separate local checks.
+`direct_https` is the first sample (compatible with the old report);
+`direct_https_samples` and `direct_https_successes` describe all three.
+`arming_tcp` and `arming_http` distinguish opening the side-channel socket
+from receiving HTTP there: GET / normally returns 404, never calls /arm,
+and does not read or send session credentials. Proxy indicators describe
+Windows/Python settings only; the probes use direct sockets regardless.
+No certificate validation, trust store, proxy or plugin configuration is
+modified. There are no official API requests.
 
-Regression evidence: 32 focused JP tests, including the actual repository
-master, synthetic PNG/HTTP branches and local verified TLS with a temporary
-certificate. GameTora sample verified in memory; no game client was run.
+| Result | Interpretation |
+| --- | --- |
+| TCP false | No accessible listener at the configured port at that instant. |
+| TCP true, TLS false | TLS/identity failure, not an HTTP diagnosis. |
+| TLS true, stage http, timeout | Connection and TLS completed, but the HTTP response was not received within the deadline. |
+| HTTP 405/404 | HTTP router answered; this does not prove that the game client uses this route. |
+| Arming TCP true, HTTP 404 | The local arming HTTP handler is responsive; does not prove game-side arming. |
+
+The launcher now prints the JP launcher PID and spawned Uvicorn child PID
+and the launcher interpreter version. On Windows venv forwarding processes
+can make the process list look duplicated. Verify actual listener ownership
+before inferring multiple server workers:
+
+```powershell
+Get-NetTCPConnection -LocalPort 8444,8090 -State Listen |
+    Select-Object LocalAddress,LocalPort,OwningProcess
+Get-CimInstance Win32_Process |
+    Where-Object { $_.Name -match 'python' } |
+    Select-Object ProcessId,ParentProcessId,Name
+```
+
+Compare those IDs with the Uvicorn startup message and check the server
+console for GET / access entries during diagnostics, and POST entries when
+the client is opened. Do not share session headers, keys or other private
+request contents. The diagnosis runtime field refers to the diagnostic
+process, not the listener interpreter.
+
+### Investigation from 162678a (2026-12-27)
+
+Observed on the owner's Windows machine: both ports listen, TCP and
+verified TLS succeed with and without Fiddler; one GET / returned 405
+with Fiddler and one timed out without it. The original probe inherited
+the three-second socket timeout for HTTP as well as TLS; a delayed
+response reproduced that symptom without any proxy. Separate HTTP
+timing and repeated samples correct the diagnostic ambiguity.
+
+The launch path selects the same Uvicorn command regardless of WinINET
+or Fiddler state (JP app, regional TLS, loopback); no proxy condition was
+found. Uvicorn handles GET / itself through the FastAPI router; JP's
+POST dispatch and its game transport are not invoked by this diagnostic.
+The arming service uses an independent HTTP server thread. Reading the
+existing plugin source shows the arming connection uses a separate TCP
+socket; a listening port alone does not establish that game arming
+succeeded. No plugin or security mechanisms were modified.
+
+A separate reproducible HTTP event-loop hazard was found in the shared
+calibration monitor: after 30 seconds it read the regional configuration
+synchronously, including file I/O and a threading RLock. A held config
+lock stalled unrelated async work on both regional contexts in the old
+implementation. The eligibility check now runs via asyncio.to_thread;
+the configuration predicates, region context, subprocess scheduling,
+calibration cadence and persistence are unchanged. This is a demonstrated
+blocking path, not proof it caused the owner's specific timeout.
+
+Validation: 36 focused JP tests passed with the real repository master
+where applicable, isolated regional data and synthetic local TLS/HTTP.
+The scheduler regression failed against the pre-change function in both
+regional contexts, then passed with the fix. Generic Uvicorn/FastAPI
+verified HTTPS returned 405 with proxy environment absent/present/absent;
+a synthetic delayed HTTP response reproduced a read timeout after TLS.
+Full JP app integration could not run in this environment because its
+lz4 dependency was unavailable. Windows/Fiddler and the actual game
+client were not run here. The exact Fiddler dependency remains unproven;
+do not infer it from a successful probe or disable security controls.

@@ -8,16 +8,22 @@ import sys
 log=logging.getLogger("uma-server")
 
 
+def _calibration_needed():
+    """Read the regional config off the HTTP event loop (file I/O and RLock)."""
+    from . import config
+    return (config.get("team_trials_auto_calibration", True)
+            and config.get("team_trials_simulated_ranking", True)
+            and config.get("team_trials_reference_scores") is None)
+
+
 async def monitor():
-    from . import config, region
+    from . import region
     tool=Path(__file__).resolve().parents[1]/"tools/calibrate_team_trials.py"
     await asyncio.sleep(30)
     while True:
         proc=None
         try:
-            if (config.get("team_trials_auto_calibration",True)
-                    and config.get("team_trials_simulated_ranking",True)
-                    and config.get("team_trials_reference_scores") is None):
+            if await asyncio.to_thread(_calibration_needed):
                 # The CLI inherits the actual regional master override.
                 from . import master_data
                 import os

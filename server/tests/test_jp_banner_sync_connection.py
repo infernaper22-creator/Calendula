@@ -216,5 +216,160 @@ class JPConnectionTests(unittest.TestCase):
                     worker.join()
 
 
+    def test_http_timeout_is_distinct_from_tls_and_proxy(self):
+        import time
+        launcher = load_module("jp_launcher_delay", ROOT / "server/launcher.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(launcher, "SERVER", root), patch.object(launcher, "ROOT", root):
+                key, cert = launcher.ensure_cert("jp")
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    time.sleep(.25)
+                    try:
+                        self.send_response(405)
+                        self.end_headers()
+                    except OSError:
+                        pass  # the intentionally short probe has already closed
+
+                def log_message(self, *_):
+                    pass
+
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                server.socket = context.wrap_socket(server.socket, server_side=True)
+                worker = threading.Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    short = launcher.probe_local_tls(server.server_port, cert, http_timeout=.08)
+                    self.assertTrue(short["trusted_local_certificate"], short)
+                    self.assertEqual(short["stage"], "http")
+                    self.assertIsNone(short["http_status"])
+                    self.assertIn("TimeoutError", short["error"])
+                    for proxy in ("", "http://127.0.0.1:1"):
+                        with patch.dict(os.environ, {"HTTPS_PROXY": proxy}):
+                            result = launcher.probe_local_tls(server.server_port, cert)
+                        self.assertEqual(result["http_status"], 405, result)
+                        self.assertEqual(result["stage"], "complete")
+                        self.assertGreaterEqual(result["elapsed_ms"]["http"], 200)
+                finally:
+                    server.shutdown()
+                    worker.join()
+
+    def test_uvicorn_https_without_system_proxy(self):
+        import socket
+        import time
+        import uvicorn
+        from fastapi import FastAPI
+
+        launcher = load_module("jp_launcher_uvicorn", ROOT / "server/launcher.py")
+        app = FastAPI()
+
+        @app.post("/{path:path}")
+        async def post(path: str):
+            return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
+            root = Path(tmp)
+            with patch.object(launcher, "SERVER", root), patch.object(launcher, "ROOT", root):
+                key, cert = launcher.ensure_cert("jp")
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(app, ssl_keyfile=str(key), ssl_certfile=str(cert),
+                                                  lifespan="off", log_level="warning"))
+            worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+            worker.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(.025)
+                self.assertTrue(server.started)
+                for proxy in ("", "http://127.0.0.1:1", ""):
+                    with patch.dict(os.environ, {"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy}):
+                        result = launcher.probe_local_tls(port, cert)
+                    self.assertEqual(result["http_status"], 405, result)
+                    self.assertEqual(result["stage"], "complete")
+            finally:
+                server.should_exit = True
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+
+    def test_arming_http_is_read_only(self):
+        launcher = load_module("jp_launcher_arm_probe", ROOT / "server/launcher.py")
+        paths = []
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_error(404)
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1"}):
+                    report = launcher.probe_local_http(server.server_port)
+                self.assertEqual(report["http_status"], 404)
+                self.assertEqual(paths, ["/"])
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_calibration_config_does_not_block_loop(self):
+        import asyncio
+        from types import SimpleNamespace
+        from app import config, region, trials_calibration_scheduler as scheduler
+
+        for name in ("jp", "global"):
+            with self.subTest(region=name):
+                entered, released, lock_held = threading.Event(), threading.Event(), threading.Event()
+                original_get = config.get
+                def get(*args):
+                    entered.set()
+                    original_get(*args)
+                    return False
+
+                def hold_lock():
+                    with config._lock:
+                        lock_held.set()
+                        released.wait(2)
+                    released.set()
+
+                async def sleep(seconds):
+                    if seconds > 30:
+                        await asyncio.Event().wait()
+                    else:
+                        await asyncio.sleep(0)
+
+                async def check():
+                    # Only the scheduler's sleep is replaced; the real config
+                    # lock and asynchronous event loop are exercised.
+                    shim = SimpleNamespace(sleep=sleep, to_thread=asyncio.to_thread,
+                                           CancelledError=asyncio.CancelledError)
+                    with region.use_region(name), patch.object(scheduler, "asyncio", shim), \
+                            patch.object(config, "get", side_effect=get):
+                        task = asyncio.create_task(scheduler.monitor())
+                        try:
+                            self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                            self.assertFalse(released.is_set(), "config lock stalled the event loop")
+                        finally:
+                            released.set()
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+
+                worker = threading.Thread(target=hold_lock)
+                worker.start()
+                try:
+                    self.assertTrue(lock_held.wait(1))
+                    asyncio.run(check())
+                finally:
+                    released.set()
+                    worker.join()
+
+
 if __name__ == "__main__":
     unittest.main()

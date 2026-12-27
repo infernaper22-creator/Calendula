@@ -1,17 +1,17 @@
 {
   "source_ref": "68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761",
   "python_files": 360,
-  "python_functions": 6649,
+  "python_functions": 6665,
   "functions_by_kind": {
     "admin": 288,
-    "tool": 338,
-    "runtime": 5557,
-    "test": 466
+    "tool": 340,
+    "runtime": 5558,
+    "test": 479
   },
   "auxiliary_files": 68,
   "auxiliary_candidates": 1323,
   "route_entries": 699,
-  "direct_test_reference_targets": 340,
+  "direct_test_reference_targets": 362,
   "errors": [],
   "input_files": 428,
   "method": "Python AST; Rust/JS lexical candidates only; no runtime validation",
@@ -88,5 +88,14 @@
       "server/tests/test_jp_banner_sync_connection.py"
     ],
     "note": "Targeted function/module refresh; remapped affected call, test and route references; full-index baseline unchanged."
+  },
+  "incremental_update_jp_direct_connection": {
+    "base_head": "162678a87dce97a5c708e8f3dfa4180931754a91",
+    "paths": [
+      "server/launcher.py",
+      "server/app/trials_calibration_scheduler.py",
+      "server/tests/test_jp_banner_sync_connection.py"
+    ],
+    "note": "Targeted function/module refresh; remapped affected call, test and route references, including explicit dynamic test references. Full-index baseline unchanged."
   }
 }

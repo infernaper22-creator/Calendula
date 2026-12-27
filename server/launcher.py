@@ -387,18 +387,32 @@ def open_panel_when_ready(port: int, server: subprocess.Popen) -> None:
 
 
 
-def probe_local_tls(port: int, cert: Path) -> dict:
-    """Verify direct loopback TLS against the configured certificate, no proxy.
+def probe_local_tls(port: int, cert: Path, *, http_timeout: float = 10.0) -> dict:
+    """Verify direct loopback TLS and a harmless HTTP response in separate stages.
 
+    TCP/TLS keep their short timeout; HTTP has its own bounded deadline.
     No game request, system trust change or certificate validation downgrade.
     A harmless GET / may produce 404/405; that still proves HTTPS works.
     """
     import ssl
+    import time
 
-    report = {"tcp": False, "trusted_local_certificate": False, "http_status": None}
+    report = {"tcp": False, "trusted_local_certificate": False, "http_status": None,
+              "stage": "tcp", "elapsed_ms": {}, "http_timeout_seconds": http_timeout}
+    started = time.monotonic()
+    stage_started = started
+
+    def next_stage(stage):
+        nonlocal stage_started
+        now = time.monotonic()
+        report["elapsed_ms"][report["stage"]] = round((now - stage_started) * 1000)
+        report["stage"] = stage
+        stage_started = now
+
     try:
         with socket.create_connection((HOST, port), timeout=3) as raw:
             report["tcp"] = True
+            next_stage("tls")
             context = ssl.create_default_context(cafile=str(cert))
             with context.wrap_socket(raw, server_hostname=HOST) as tls:
                 expected = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
@@ -406,18 +420,53 @@ def probe_local_tls(port: int, cert: Path) -> dict:
                     report["error"] = "listener certificate differs from configured certificate"
                     return report
                 report["trusted_local_certificate"] = True
+                next_stage("http")
+                deadline = time.monotonic() + http_timeout
+                tls.settimeout(http_timeout)
                 tls.sendall(f"GET / HTTP/1.1\r\nHost: {HOST}:{port}\r\nConnection: close\r\n\r\n".encode("ascii"))
                 line = b""
                 while b"\n" not in line and len(line) < 1024:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("HTTP response deadline exceeded")
+                    tls.settimeout(remaining)
                     part = tls.recv(256)
                     if not part:
                         break
                     line += part
-                status = line.split(b" ", 2)
-                if len(status) > 1 and status[0].startswith(b"HTTP/") and status[1].isdigit():
+                status = line.split(b"\n", 1)[0].split(b" ", 2)
+                if (b"\n" in line and len(status) > 1 and status[0] in (b"HTTP/1.0", b"HTTP/1.1")
+                        and len(status[1]) == 3 and status[1].isdigit()):
                     report["http_status"] = int(status[1])
+                    next_stage("complete")
+                else:
+                    report["error"] = "no complete HTTP status line"
     except (OSError, ValueError) as exc:
         report["error"] = type(exc).__name__ + ": " + str(exc)
+    finally:
+        now = time.monotonic()
+        if report["stage"] != "complete":
+            report["elapsed_ms"][report["stage"]] = round((now - stage_started) * 1000)
+        report["total_ms"] = round((now - started) * 1000)
+    return report
+
+
+def probe_local_http(port: int) -> dict:
+    """Probe the arming HTTP listener at / (not /arm); no session or credentials."""
+    import http.client
+    import time
+
+    started = time.monotonic()
+    conn = http.client.HTTPConnection(HOST, port, timeout=3)
+    report = {"http_status": None}
+    try:
+        conn.request("GET", "/", headers={"Connection": "close"})
+        report["http_status"] = conn.getresponse().status
+    except (OSError, http.client.HTTPException) as exc:
+        report["error"] = type(exc).__name__ + ": " + str(exc)
+    finally:
+        conn.close()
+        report["total_ms"] = round((time.monotonic() - started) * 1000)
     return report
 
 
@@ -489,11 +538,19 @@ def diagnose_jp_connection(redirect_config: Path | None = None) -> dict:
             redirect_config = candidate
     proxies = urllib.request.getproxies()
     arm_port = int(os.environ.get("UMA_JP_ARM_PORT", "8090"))
+    # Independent connections: one success or timeout is not evidence of a
+    # stable association with the state of a system proxy.
+    samples = [probe_local_tls(info["port"], SERVER / "certs" / "jp.cert.pem")
+               for _ in range(3)]
     report = {
         "expected_listener": expected,
-        "direct_https": probe_local_tls(info["port"], SERVER / "certs" / "jp.cert.pem"),
+        "diagnostic_runtime": {"python": platform.python_version(), "pid": os.getpid()},
+        "direct_https": samples[0],
+        "direct_https_samples": samples,
+        "direct_https_successes": sum(s["http_status"] is not None for s in samples),
         "arming_tcp": {"port": arm_port, "open": local_tcp_open(arm_port),
                        "matches_plugin_default": arm_port == 8090},
+        "arming_http": probe_local_http(arm_port),
         "proxy_indicators": {
             "http_or_https_configured": bool(proxies.get("http") or proxies.get("https") or proxies.get("all")),
             "loopback_bypass": urllib.request.proxy_bypass(HOST),
@@ -525,6 +582,8 @@ def start(region: str, info: dict, key: Path, cert: Path, reload: bool, admin: b
     step(f"Starting the {region} server on https://{HOST}:{info['port']}  (Ctrl-C to stop)")
     say(f"  In the game's Hachimi menu, set the redirect server to https://{HOST}:{info['port']}")
     server = subprocess.Popen(args, cwd=SERVER)
+    if region == "jp":
+        say(f"  JP launch: launcher PID {os.getpid()}; Uvicorn child PID {server.pid}; Python {platform.python_version()}")
     if admin:
         panel_port = int(os.environ.get("UMA_ADMIN_PORT", info["admin_port"]))
         threading.Thread(target=open_panel_when_ready, args=(panel_port, server), daemon=True).start()
