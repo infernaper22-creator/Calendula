@@ -2,7 +2,7 @@
 {"route":"/pack/{challenge}/{kind}","source":"decorator","symbol":"pack","target":"server/app/custom_support_http.py:21"}
 {"route":"/ready","source":"decorator","symbol":"ready","target":"server/app/custom_support_http.py:43"}
 {"route":"/renew","source":"decorator","symbol":"renew","target":"server/app/custom_support_http.py:52"}
-{"route":"/{endpoint_path:path}","source":"decorator","symbol":"dispatch","target":"server/app/jp/server.py:164"}
+{"route":"/{endpoint_path:path}","source":"decorator","symbol":"dispatch","target":"server/app/jp/server.py:168"}
 {"route":"/{endpoint_path:path}","source":"decorator","symbol":"dispatch","target":"server/app/main.py:51"}
 {"route":"account/chain_by_transition_code","source":"server/app/jp/endpoints.py","symbol":"app.jp.endpoints.handle_chain_by_transition_code","target":["server/app/jp/endpoints.py:118"]}
 {"route":"account/chain_by_transition_code","source":"decorator","symbol":"handle_chain_by_transition_code","target":"server/app/handlers/account_link.py:91"}

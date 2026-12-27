@@ -358,3 +358,91 @@ Full JP app integration could not run in this environment because its
 lz4 dependency was unavailable. Windows/Fiddler and the actual game
 client were not run here. The exact Fiddler dependency remains unproven;
 do not infer it from a successful probe or disable security controls.
+
+### Client-side transport follow-up (2026-12-27, base 769e7e5)
+
+Owner's second report with Fiddler closed: 3/3 direct TLS + HTTP
+responses (405 in 19, 5 and 4 ms), side-channel TCP open and GET /
+404, proxy inactive, saved Redirect configuration matching. The game
+still failed. This proves local HTTPS availability at the sampled times,
+not that the game client reached the application.
+
+Static review:
+- Both regions use the same plugin's managed POST URL hook
+  (`try_install_post` / `hk_post`); the JP code additionally has a
+  separate startup-dependent native hook and arming side channel.
+  The menu distinguishes hook installation failure from arming failure.
+  The URL hook's counter is not a network acknowledgement.
+- The plugin's arming exchange uses its own TCP socket, not an HTTP
+  proxy. A GET / 404 does not establish that the real arming exchange
+  occurred. There is no Fiddler condition in the examined path.
+- The existing certificate hook is specific to a Windows certificate
+  policy API. Successful Python TLS with its explicit CA does not establish
+  that the client's Windows TLS implementation uses the same trust path.
+  Neither that hook nor certificate verification, native hooks, encrypted
+  transport, game/session data or proxy settings have been changed.
+- Global and JP have distinct POST dispatch/transport functions.
+  Ordinary HTTPS GET / exercises neither game transport. The local
+  server initially had no redacted arrival observation before routing;
+  the side channel suppressed normal HTTP request logging entirely.
+
+A demonstrated diagnostic defect was corrected: Python stripped an
+initial UTF-8 BOM from `redirect.cfg`, unlike the plugin's Rust parser.
+If the BOM precedes `enabled=1`, Python incorrectly reported enabled.
+An empty duplicate server assignment is ignored by the plugin, but was
+previously interpreted as an empty address in the diagnostic; uppercase
+HTTPS scheme normalization also differed. The report now matches these
+behaviors and exposes `utf8_bom` without rewriting the file. The report
+still describes saved settings, not the live in-memory plugin state.
+There is no evidence that the owner's actual file contained a BOM.
+
+A new optional diagnostic collects only fixed marker counts from at most
+256 KiB of the existing Hachimi log (automatically checks two conventional
+locations, or use `--redirect-log "C:\path\to\hachimi.log"`). No raw log
+lines, URLs, paths, request data, credentials or IDs are returned. Counts
+can be historical; do not infer current hook state from them alone.
+
+For a real arrival comparison, stop JP once, then start with:
+
+```powershell
+.\start-jp.ps1 --trace-jp-connection
+```
+
+With the same server running, start the game with Fiddler closed and
+attempt connection. Record the time. Then close the game, open Fiddler,
+start the game and retry. In another PowerShell window:
+
+```powershell
+Get-Content .\server\logs\server_jp.log -Tail 300 |
+    Select-String 'JP-CONNECTION'
+.\start-jp.ps1 --diagnose-jp-connection
+```
+
+Default INFO logging is required. The tracing option is temporary per
+launch (no configuration or persistence writes apart from existing
+rotating logs); normal JP startup and Global do not enable it. The
+trace reports only fixed tokens, local observation IDs, method class,
+HTTP status and duration. No raw URL, header, body, session, credential
+or query value is added to the trace. Share only lines tagged
+`JP-CONNECTION` and the JSON report, not entire logs.
+
+| Trace while attempting game login | What it establishes |
+| --- | --- |
+| No side-channel arm arrival and no HTTPS POST arrival | Neither request reached the local HTTP handlers. |
+| Side-channel arm arrival/200, no HTTPS POST arrival | Side-channel handler selected a 200 response; HTTPS POST not observed by ASGI. |
+| HTTPS POST arrival, 400 response | HTTP reached application; consult existing server error classification locally. |
+| HTTPS POST arrival, no response/end | Application has not yet finished; timing and subsequent logs matter. |
+| HTTPS POST 200 response | Application sent a response to the ASGI server; not proof the client accepted or received it. |
+
+Three diagnostic GETs and side-channel GET / (kind=other) are expected
+and are not game traffic. No cross-channel correlation of individual
+requests is claimed. The exact Windows/Fiddler dependency remains
+unproven; do not change trust or security settings based on these tests.
+
+Validation: 40 focused JP tests passed (including the existing master
+and TLS tests), with synthetic ASGI request/response, redaction, regional
+opt-in and saved-config/log cases. The actual Windows game, Fiddler,
+native hooks and real arming exchange were not executed here; the full
+JP app still requires the unavailable lz4 dependency. This update
+corrects diagnostic defects and adds observability, not a confirmed
+client connectivity repair.

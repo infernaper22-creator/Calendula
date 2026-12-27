@@ -272,7 +272,7 @@
 {"callers":["server/app/handlers/single_mode_team.py:1155"],"target":"server/app/handlers/single_mode_team.py:2040"}
 {"callers":["server/app/handlers/single_mode_team.py:460"],"target":"server/app/handlers/single_mode_team.py:205"}
 {"callers":["server/app/handlers/single_mode_team.py:2172","server/tests/test_stability_phase31.py:50","server/tests/test_stability_phase31.py:62"],"target":"server/app/handlers/single_mode_team.py:2116"}
-{"callers":["server/app/handlers/single_mode_team.py:6627","server/app/jp/server.py:114"],"target":"server/app/handlers/single_mode_team.py:2269"}
+{"callers":["server/app/handlers/single_mode_team.py:6627"],"target":"server/app/handlers/single_mode_team.py:2269"}
 {"callers":["server/app/handlers/single_mode_team.py:11144","server/app/handlers/single_mode_team.py:14995","server/app/handlers/single_mode_team.py:460","server/app/handlers/single_mode_team.py:5924","server/app/handlers/single_mode_team.py:6183","server/app/handlers/single_mode_team.py:6594","server/app/handlers/single_mode_team.py:6627","server/app/handlers/single_mode_team.py:8431","server/tests/test_stability_phase31.py:134"],"target":"server/app/handlers/single_mode_team.py:2294"}
 {"callers":["server/app/handlers/single_mode_team.py:8431"],"target":"server/app/handlers/single_mode_team.py:2337"}
 {"callers":["server/app/handlers/single_mode_team.py:8214","server/app/handlers/single_mode_team.py:8431"],"target":"server/app/handlers/single_mode_team.py:2345"}

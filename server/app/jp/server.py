@@ -85,6 +85,10 @@ def flatten_request_common(payload: dict) -> dict:
 
 app = FastAPI(title="Umamusume private server (JP)", lifespan=lifespan)
 from .. import custom_support, custom_support_http
+from . import connection_trace
+if connection_trace.enabled():
+    app.add_middleware(connection_trace.ArrivalMiddleware)
+    log.info("JP-CONNECTION tracing active (redacted HTTP metadata only)")
 app.include_router(custom_support_http.router)
 arming.start()
 

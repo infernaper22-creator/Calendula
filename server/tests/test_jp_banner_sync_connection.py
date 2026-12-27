@@ -216,6 +216,88 @@ class JPConnectionTests(unittest.TestCase):
                     worker.join()
 
 
+    def test_redirect_config_matches_plugin_utf8_and_empty_assignment(self):
+        launcher = load_module("jp_launcher_cfg", ROOT / "server/launcher.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "redirect.cfg"
+            expected = "https://127.0.0.1:8444"
+            cfg.write_text("enabled=1\nserver=" + expected + "\n", encoding="utf-8-sig")
+            before = cfg.read_bytes()
+            report = launcher.inspect_redirect_config(cfg, expected)
+            self.assertTrue(report["utf8_bom"])
+            self.assertFalse(report["enabled"])  # Rust does not strip the BOM
+            self.assertTrue(report["matches_listener"])
+            self.assertEqual(cfg.read_bytes(), before)
+            cfg.write_text("enabled=1\nserver=HTTPS://127.0.0.1:8444/\nserver=\n", encoding="utf-8")
+            report = launcher.inspect_redirect_config(cfg, expected)
+            self.assertTrue(report["enabled"])
+            self.assertTrue(report["matches_listener"])
+            self.assertFalse(report["utf8_bom"])
+
+    def test_redirect_log_returns_only_bounded_marker_counts(self):
+        launcher = load_module("jp_launcher_log", ROOT / "server/launcher.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hachimi.log"
+            path.write_text("hooked Cute.Http.WWWRequest.Post\n" + "x" * (256 * 1024)
+                            + "\nloaded (Jp client); redirect ON -> private-url\n"
+                            + "first request redirected: secret-query-value\n"
+                            + "not armed: private session\n", encoding="utf-8")
+            before = path.read_bytes()
+            report = launcher.inspect_redirect_log(path)
+            self.assertTrue(report["tail_truncated"])
+            self.assertEqual(report["marker_counts"]["post_hook_installed"], 0)
+            self.assertEqual(report["marker_counts"]["jp_plugin_loaded"], 1)
+            self.assertEqual(report["marker_counts"]["first_redirect"], 1)
+            self.assertEqual(report["marker_counts"]["not_armed"], 1)
+            self.assertNotIn("private-url", str(report))
+            self.assertNotIn("secret-query-value", str(report))
+            self.assertNotIn("private session", str(report))
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_redacted_arrival_observer_preserves_asgi_response(self):
+        import asyncio
+        from app.jp import connection_trace
+        import httpx
+
+        async def asgi(scope, receive, send):
+            event = await receive()
+            await send({"type": "http.response.start", "status": 201, "headers": []})
+            await send({"type": "http.response.body", "body": event["body"]})
+
+        async def check():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(
+                    app=connection_trace.ArrivalMiddleware(asgi)), base_url="http://127.0.0.1") as client:
+                response = await client.post("/private-path?secret-query", content=b"secret-body",
+                                             headers={"Authorization": "secret-header"})
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.content, b"secret-body")
+
+        with self.assertLogs("uma-server", "INFO") as logs:
+            asyncio.run(check())
+        output = " ".join(logs.output)
+        self.assertIn("https arrival", output)
+        self.assertIn("status=201", output)
+        for secret in ("private-path", "secret-query", "secret-body", "secret-header"):
+            self.assertNotIn(secret, output)
+
+    def test_arming_observation_opt_in_and_regional(self):
+        from app.jp import connection_trace
+        with patch.dict(os.environ, {"UMA_REGION": "global", "UMA_JP_CONNECTION_TRACE": "1"}):
+            self.assertFalse(connection_trace.enabled())
+        with patch.dict(os.environ, {"UMA_REGION": "jp", "UMA_JP_CONNECTION_TRACE": "0"}):
+            self.assertFalse(connection_trace.enabled())
+        with patch.dict(os.environ, {"UMA_REGION": "jp", "UMA_JP_CONNECTION_TRACE": "1"}):
+            self.assertTrue(connection_trace.enabled())
+            with self.assertLogs("uma-server", "INFO") as logs:
+                connection_trace.arming_event("arrival", connection_trace.arming_kind("/arm?secret-query"))
+                connection_trace.arming_event("response", "arm", 200)
+                connection_trace.arming_event("response", connection_trace.arming_kind("/unknown?secret-query"), 404)
+            output = " ".join(logs.output)
+            self.assertIn("kind=arm status=200", output)
+            self.assertIn("kind=other status=404", output)
+            self.assertNotIn("secret-query", output)
+            self.assertNotIn("/unknown", output)
+
     def test_http_timeout_is_distinct_from_tls_and_proxy(self):
         import time
         launcher = load_module("jp_launcher_delay", ROOT / "server/launcher.py")

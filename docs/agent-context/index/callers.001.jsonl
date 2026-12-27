@@ -297,13 +297,13 @@
 {"callers":["server/app/custom_support.py:149","server/app/custom_support_http.py:21"],"target":"server/app/custom_support.py:124"}
 {"callers":["server/app/custom_support_http.py:43"],"target":"server/app/custom_support.py:1247"}
 {"callers":["server/app/custom_support_http.py:52"],"target":"server/app/custom_support.py:1271"}
-{"callers":["server/app/jp/server.py:191","server/app/main.py:63"],"target":"server/app/custom_support.py:1284"}
+{"callers":["server/app/jp/server.py:195","server/app/main.py:63"],"target":"server/app/custom_support.py:1284"}
 {"callers":["server/app/custom_support.py:1316","server/app/custom_support.py:1393"],"target":"server/app/custom_support.py:1304"}
 {"callers":["server/app/custom_support.py:1316","server/app/custom_support.py:1332","server/app/custom_support.py:1374","server/app/custom_support.py:1388","server/app/custom_support.py:1393"],"target":"server/app/custom_support.py:1316"}
-{"callers":["server/app/dispatch.py:496","server/app/jp/server.py:136"],"target":"server/app/custom_support.py:1332"}
+{"callers":["server/app/dispatch.py:496","server/app/jp/server.py:140"],"target":"server/app/custom_support.py:1332"}
 {"callers":["server/app/custom_support.py:1374","server/app/custom_support.py:149"],"target":"server/app/custom_support.py:135"}
 {"callers":["server/app/dispatch.py:496","server/app/handlers/independent_training_controller.py:138"],"target":"server/app/custom_support.py:1374"}
-{"callers":["server/app/jp/server.py:191","server/app/main.py:63"],"target":"server/app/custom_support.py:1388"}
+{"callers":["server/app/jp/server.py:195","server/app/main.py:63"],"target":"server/app/custom_support.py:1388"}
 {"callers":["server/app/custom_support.py:1230","server/app/custom_support.py:1247","server/app/custom_support.py:1271","server/app/custom_support.py:1284"],"target":"server/app/custom_support.py:149"}
 {"callers":["admin_panel/ops/custom_support.py:15","admin_panel/ops/custom_support.py:63","admin_panel/ops/custom_support.py:69","server/app/custom_support.py:992"],"target":"server/app/custom_support.py:155"}
 {"callers":["admin_panel/ops/custom_support.py:15","admin_panel/ops/events.py:351","admin_panel/worker.py:37","server/app/custom_support.py:1178","server/app/custom_support.py:1210","server/app/custom_support.py:1230","server/app/custom_support.py:1247","server/app/custom_support.py:1374","server/app/custom_support.py:149","server/app/custom_support.py:208","server/app/custom_support.py:250","server/app/custom_support.py:544","server/app/custom_support_http.py:21","server/app/handlers/limited_shop.py:152","server/app/idle_jobs.py:69","server/tests/test_anniversary_login_events.py:139","tools/refresh_private_master.py:21","tools/validate_champions_meeting_override.py:125"],"target":"server/app/custom_support.py:174"}
@@ -349,7 +349,7 @@
 {"callers":["server/app/dispatch.py:440"],"target":"server/app/dispatch.py:401"}
 {"callers":["server/app/dispatch.py:401"],"target":"server/app/dispatch.py:419"}
 {"callers":["server/app/dispatch.py:496","server/app/handlers/independent_training_controller.py:138"],"target":"server/app/dispatch.py:440"}
-{"callers":["server/app/jp/server.py:136","server/app/main.py:63","server/tests/test_player_profiles.py:331","server/tests/test_player_profiles.py:501","server/tests/test_trainer_notes_experiment.py:112"],"target":"server/app/dispatch.py:465"}
+{"callers":["server/app/jp/server.py:140","server/app/main.py:63","server/tests/test_player_profiles.py:331","server/tests/test_player_profiles.py:501","server/tests/test_trainer_notes_experiment.py:112"],"target":"server/app/dispatch.py:465"}
 {"callers":["server/app/dispatch.py:465"],"target":"server/app/dispatch.py:475"}
 {"callers":["server/app/dispatch.py:475"],"target":"server/app/dispatch.py:496"}
 {"callers":["server/app/epithet_conditions.py:696"],"target":"server/app/epithet_conditions.py:121"}

@@ -487,17 +487,55 @@ def inspect_redirect_config(path: Path | None, expected: str) -> dict:
     if path is None or not path.is_file():
         return {"found": False}
     try:
+        # Rust read_to_string preserves a BOM; its line parser ignores a
+        # BOM-prefixed key and empty server assignments. Reflect that behavior
+        # rather than silently reporting a configuration the plugin did not load.
+        text = path.read_text(encoding="utf-8")
         values = {}
-        for line in path.read_text(encoding="utf-8-sig").splitlines():
+        for line in text.splitlines():
             key, sep, value = line.partition("=")
-            if sep and key.strip() in ("server", "enabled"):
-                values[key.strip()] = value.strip()
+            key, value = key.strip(), value.strip()
+            if sep and (key == "enabled" or (key == "server" and value)):
+                values[key] = value
         server = values.get("server", "https://127.0.0.2").rstrip("/")
-        if "://" not in server:
+        if server.lower().startswith("https://"):
+            server = "https://" + server[8:]
+        elif "://" not in server:
             server = "https://" + server
         return {"found": True, "enabled": values.get("enabled", "") in ("1", "true", "yes", "on"),
-                "matches_listener": server == expected, "explicit_server": "server" in values}
+                "matches_listener": server == expected, "explicit_server": "server" in values,
+                "utf8_bom": text.startswith("\ufeff")}
     except (OSError, UnicodeError) as exc:
+        return {"found": True, "error": type(exc).__name__}
+
+
+def inspect_redirect_log(path: Path | None) -> dict:
+    """Summarize known plugin status markers from a bounded log tail only.
+
+    Never return log lines, paths, URLs, credentials or other game data.
+    Historical markers are not evidence of the current process or connection.
+    """
+    if path is None or not path.is_file():
+        return {"found": False}
+    markers = {
+        "jp_plugin_loaded": "loaded (Jp client); redirect",
+        "global_plugin_loaded": "loaded (Global client); redirect",
+        "post_hook_installed": "hooked Cute.Http.WWWRequest.Post",
+        "post_hook_failed": "traffic will NOT be redirected",
+        "first_redirect": "first request redirected:",
+        "armed": "ARMED: sealing to the custom server",
+        "not_armed": "not armed:",
+        "certificate_hook_failed": "server's certificate must be trusted by the system",
+    }
+    try:
+        with path.open("rb") as stream:
+            size = stream.seek(0, 2)
+            stream.seek(max(0, size - 256 * 1024))
+            tail = stream.read(256 * 1024).decode("utf-8", errors="replace")
+        counts = {name: tail.count(marker) for name, marker in markers.items()}
+        return {"found": True, "tail_truncated": size > 256 * 1024,
+                "marker_counts": counts, "scope": "Historical log tail; not proof of current state."}
+    except OSError as exc:
         return {"found": True, "error": type(exc).__name__}
 
 
@@ -522,7 +560,7 @@ def windows_proxy_indicators() -> dict:
         return {"available": False}
 
 
-def diagnose_jp_connection(redirect_config: Path | None = None) -> dict:
+def diagnose_jp_connection(redirect_config: Path | None = None, redirect_log: Path | None = None) -> dict:
     """Read-only comparison data for Fiddler closed and open.
 
     Python proxy settings are indicators, not proof of Unity's proxy choice.
@@ -531,11 +569,14 @@ def diagnose_jp_connection(redirect_config: Path | None = None) -> dict:
     """
     info = REGIONS["jp"]
     expected = f"https://{HOST}:{info['port']}"
+    game = find_game(info) if redirect_config is None or redirect_log is None else None
     if redirect_config is None:
-        game = find_game(info)
         candidate = game / "hachimi" / "redirect.cfg" if game else None
         if candidate and candidate.is_file():
             redirect_config = candidate
+    if redirect_log is None and game:
+        redirect_log = next((p for p in (game / "hachimi" / "hachimi.log", game / "hachimi.log")
+                             if p.is_file()), None)
     proxies = urllib.request.getproxies()
     arm_port = int(os.environ.get("UMA_JP_ARM_PORT", "8090"))
     # Independent connections: one success or timeout is not evidence of a
@@ -559,7 +600,8 @@ def diagnose_jp_connection(redirect_config: Path | None = None) -> dict:
         },
         "wininet_proxy_indicators": windows_proxy_indicators(),
         "redirect_config": inspect_redirect_config(redirect_config, expected),
-        "scope": "Direct local TLS, TCP and proxy indicators only; no client or system settings changed.",
+        "redirect_log": inspect_redirect_log(redirect_log),
+        "scope": "Direct local network and saved configuration/log indicators only; no client or system settings changed.",
     }
     return report
 
@@ -602,6 +644,8 @@ def main() -> None:
     ap.add_argument("--diagnose-jp-connection", action="store_true",
                     help="read-only JP connection report while the server is running; does not launch")
     ap.add_argument("--redirect-config", type=Path, help="optional Hachimi redirect.cfg for the connection report")
+    ap.add_argument("--redirect-log", type=Path, help="optional existing Hachimi log for safe status counts")
+    ap.add_argument("--trace-jp-connection", action="store_true", help="opt-in redacted JP request arrival logging")
     ap.add_argument("--no-admin", action="store_true", help="don't start the admin panel")
     ap.add_argument("--reset-venv", action="store_true", help="recreate server/.venv from scratch")
     ap.add_argument("--reload", action="store_true", help="dev only: restart on code edits")
@@ -618,10 +662,14 @@ def main() -> None:
     if args.game_dir:
         os.environ["UMA_GAME_DIR"] = str(Path(args.game_dir).expanduser().resolve())
     info = REGIONS[args.region]
+    if args.trace_jp_connection:
+        if args.region != "jp" or args.diagnose_jp_connection:
+            ap.error("--trace-jp-connection requires a JP server start")
+        os.environ["UMA_JP_CONNECTION_TRACE"] = "1"
     if args.diagnose_jp_connection:
         if args.region != "jp":
             ap.error("--diagnose-jp-connection requires --region jp")
-        print(json.dumps(diagnose_jp_connection(args.redirect_config), indent=2))
+        print(json.dumps(diagnose_jp_connection(args.redirect_config, args.redirect_log), indent=2))
         return
 
     if not in_venv():

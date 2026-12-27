@@ -1,19 +1,19 @@
 {
   "source_ref": "68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761",
-  "python_files": 360,
-  "python_functions": 6665,
+  "python_files": 361,
+  "python_functions": 6679,
   "functions_by_kind": {
     "admin": 288,
-    "tool": 340,
-    "runtime": 5558,
-    "test": 479
+    "tool": 341,
+    "runtime": 5565,
+    "test": 485
   },
   "auxiliary_files": 68,
   "auxiliary_candidates": 1323,
   "route_entries": 699,
-  "direct_test_reference_targets": 362,
+  "direct_test_reference_targets": 368,
   "errors": [],
-  "input_files": 428,
+  "input_files": 429,
   "method": "Python AST; Rust/JS lexical candidates only; no runtime validation",
   "incremental_update": {
     "paths": [
@@ -97,5 +97,16 @@
       "server/tests/test_jp_banner_sync_connection.py"
     ],
     "note": "Targeted function/module refresh; remapped affected call, test and route references, including explicit dynamic test references. Full-index baseline unchanged."
+  },
+  "incremental_update_jp_client_transport_observation": {
+    "base_head": "769e7e5c05fbc960abbf618386b04ca3d321b9d0",
+    "paths": [
+      "server/launcher.py",
+      "server/app/jp/arming.py",
+      "server/app/jp/server.py",
+      "server/app/jp/connection_trace.py",
+      "server/tests/test_jp_banner_sync_connection.py"
+    ],
+    "note": "Targeted function/module refresh, affected call, test and route references remapped, explicit dynamic test references. Full-index baseline unchanged."
   }
 }

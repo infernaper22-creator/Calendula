@@ -36,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .. import accounts, region
-from . import keys, transport
+from . import keys, transport, connection_trace
 
 log = logging.getLogger("uma-server")
 
@@ -123,7 +123,13 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):          # the default logger writes to stderr per call
         pass
 
+    def log_request(self, code="-", size="-"):
+        # Never pass the request line (it may contain sensitive query values).
+        if isinstance(code, int):
+            connection_trace.arming_event("response", connection_trace.arming_kind(self.path), code)
+
     def do_GET(self):
+        connection_trace.arming_event("arrival", connection_trace.arming_kind(self.path))
         url = urlparse(self.path)
         if url.path == "/log":
             # iOS Hachimi redirect mirrors its status lines here.

@@ -14,6 +14,8 @@
 
 **Banners JP y diagnóstico de conexión (base `42569ae`):** se actualizan fichas del importador regional, launcher y pruebas, con remapeo de llamadas y referencias afectadas. Master JP versionado verificado en modo de solo lectura (276 límites válidos y 579 asociaciones de imagen); URL de GameTora confirmada con PNG de ejemplo. 32 pruebas focalizadas superadas, incluido HTTPS local con certificado temporal y aislamiento Global. La causa de la dependencia de Fiddler en el cliente sigue sin confirmarse; el diagnóstico es de solo lectura. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#jp-direct-https-diagnosis-fiddler-classic).
 
+**Transporte JP (base `769e7e5`):** se actualizan fichas del lector de configuración, resumen redaccionado del log, observación HTTP JP (ASGI y side channel) y sus pruebas. 40 pruebas focalizadas superadas; el cliente Windows y Fiddler no se ejecutaron. No se modifican hooks, TLS ni transporte de juego. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#client-side-transport-follow-up-2026-12-27-base-769e7e5).
+
 ## Uso mínimo (agentes y desarrolladores)
 
 1. Leer [README.md](README.md) y [coverage.json](index/coverage.json); comprobar si los blobs fuente cambiaron desde el commit base. Un commit solo documental no invalida el índice.
