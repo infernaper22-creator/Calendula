@@ -80,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
             art_root = (Path(__file__).resolve().parent / "cache" / "icons" / "transfer").resolve()
             if art_file.parent != art_root or not art_file.is_file():
                 return self._send(404, b"no transfer art", "text/plain", "no-store")
-            return self._send(200, art_file.read_bytes(), "image/png", "max-age=604800")
+            return self._send(200, art_file.read_bytes(), "image/png", "no-cache" if jp else "max-age=604800")
         
         if path == "/outing/outing.jpg":
             art_root = (Path(__file__).resolve().parent/ "cache" / "icons" / "outing").resolve()
@@ -93,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
             art_file = (art_root / "limited.png").resolve()
             if art_file.parent != art_root or not art_file.is_file():
                 return self._send(404, b"no shop art", "text/plain", "no-store")
-            return self._send(200, art_file.read_bytes(), "image/png", "max-age=604800")
+            return self._send(200, art_file.read_bytes(), "image/png", "no-cache" if jp else "max-age=604800")
         if path.startswith("/campaign"):
             name = path.removeprefix("/campaign").lstrip("/")
 
@@ -130,7 +130,8 @@ class Handler(BaseHTTPRequestHandler):
             if not (len(parts) == 2 or jp) or not parts[-1].isdigit():
                 return self._send(404, b"no banner art", "text/plain")
             banner_id = int(parts[-1])
-            if not (10000 <= banner_id <= 19999 or 20000 <= banner_id <= 29999 or 30000 <= banner_id <= 39999 or 50000 <= banner_id <= 59999):
+            if not (0 < banner_id <= 2147483647 if jp else
+                    (10000 <= banner_id <= 39999 or 50000 <= banner_id <= 59999)):
                 return self._send(404, b"no banner art", "text/plain")
             art_root = Path(__file__).resolve().parent / "cache" / "icons" / "banner"
             if jp:
@@ -139,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
             art_file = (art_root / f"{banner_id}.png").resolve()
             if art_file.parent != art_root or not art_file.is_file():
                 return self._send(404, b"no banner art", "text/plain", "no-store")
-            return self._send(200, art_file.read_bytes(), "image/png", "max-age=604800")
+            return self._send(200, art_file.read_bytes(), "image/png", "no-cache" if jp else "max-age=604800")
         if path.startswith("/icons/"):
             parts = path.strip("/").split("/")
             try:

@@ -24,7 +24,7 @@ export const umasWin = {
     body.innerHTML = `<div class="pane-top" data-filters></div><div class="pane-scroll"><div class="cgrid"></div></div><div class="pane-foot" data-foot></div>`;
     const grid = body.querySelector(".cgrid"), top = body.querySelector("[data-filters]"), foot = body.querySelector("[data-foot]");
     const maxT = () => cat.umas.max_talent;
-    const cardMax = c => c?.max_potential ?? maxT();
+    const cardMax = c => c?.max_potential ?? (store.region === "jp" ? 1 : maxT());
 
     async function load() {
       try {
@@ -181,7 +181,7 @@ export const umasWin = {
           <div class="ed-sec"><div class="section">Card</div><div class="ed-row">
             <label>Stars<span class="starpick">${[1, 2, 3, 4, 5].map((n) => `<button data-star="${n}" class="${n <= st.rarity ? "on" : ""}"
               ${n < c.default_rarity || n > c.max_rarity ? "disabled" : ""}>★</button>`).join("")}</span></label>
-            <label>Potential (awakening)<span class="seg">${Array.from({ length: cardMax(c) }, (_, i) => i + 1).map((n) =>
+            <label>Potential (awakening)${store.region === "jp" && c.max_potential == null ? " · maximum unknown" : ""}<span class="seg">${Array.from({ length: cardMax(c) }, (_, i) => i + 1).map((n) =>
               `<button data-pot="${n}" class="${n === st.talent ? "on" : ""}">${n}</button>`).join("")}</span></label>
             <label>Created<input type="text" class="sm" data-ct value="${esc(e.create_time || "")}" style="width:170px"></label>
           </div></div>

@@ -387,7 +387,12 @@ def list_banners(viewer, args):
             visible = sorted({int(x) for x in visible})
         except (TypeError, ValueError):
             raise OpError("visible_gacha_ids in client_config.json must be a list of banner IDs or null.")
-    return {"banners": _banner_catalog(), "visible_ids": visible}
+    result = {"banners": _banner_catalog(), "visible_ids": visible}
+    if region_name() == "jp":
+        # Read through the very same configuration loader as Scout.
+        result["runtime_visible_ids"] = server_config.get("visible_gacha_ids")
+        result["effective_catalogue_ids"] = sorted(gacha_handler._visible_gacha_ids() or ())
+    return result
 
 
 @op("gacha.set_visible")
@@ -411,6 +416,9 @@ def set_visible(viewer, args):
     else:
         cfg["visible_gacha_ids"] = visible
 
+    if region_name() == "jp" and "resource_version" in cfg and (
+            not isinstance(cfg["resource_version"], str) or not cfg["resource_version"].strip()):
+        raise OpError("JP client_config.json has invalid resource_version; Scout would ignore this configuration.")
     path = server_config.CONFIG_PATH
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, temp_path = tempfile.mkstemp(prefix="client_config.", suffix=".tmp", dir=os.path.dirname(path))
@@ -430,5 +438,7 @@ def set_visible(viewer, args):
 
     # Make the hot-reload deterministic even on filesystems with coarse mtime.
     server_config._cache["mtime"] = None
-    server_config.load()
+    loaded = server_config.load()
+    if region_name() == "jp" and loaded.get("visible_gacha_ids") != visible:
+        raise OpError("JP visibility was written but runtime configuration did not reload; inspect server log.")
     return {"visible_ids": visible, "count": None if visible is None else len(visible)}

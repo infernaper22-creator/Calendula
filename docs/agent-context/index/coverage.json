@@ -1,12 +1,12 @@
 {
   "source_ref": "68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761",
   "python_files": 359,
-  "python_functions": 6607,
+  "python_functions": 6620,
   "functions_by_kind": {
     "admin": 288,
-    "tool": 325,
-    "runtime": 5553,
-    "test": 441
+    "tool": 327,
+    "runtime": 5557,
+    "test": 448
   },
   "auxiliary_files": 68,
   "auxiliary_candidates": 1323,
@@ -57,6 +57,23 @@
       "server/app/card_potential.py",
       "server/app/handlers/gacha.py",
       "server/app/jp/features/misc.py",
+      "server/launcher.py",
+      "server/tests/test_jp_panel_metadata.py",
+      "tools/import_gacha_banner_art.py"
+    ],
+    "note": "Targeted function/module refresh, remapped reverse and route references; full-index baseline unchanged. Unrelated function fichas were not rebuilt."
+  },
+  "incremental_update_jp_panel_regressions": {
+    "base_head": "92335bd362c9fd1f1158ccb9f5054f16c46a63c9",
+    "paths": [
+      "admin_panel/ops/catalog.py",
+      "admin_panel/ops/gacha.py",
+      "admin_panel/ops/umas.py",
+      "admin_panel/server.py",
+      "server/app/card_potential.py",
+      "server/app/handlers/cards.py",
+      "server/app/handlers/gacha.py",
+      "server/app/jp/server.py",
       "server/launcher.py",
       "server/tests/test_jp_panel_metadata.py",
       "tools/import_gacha_banner_art.py"

@@ -83,6 +83,92 @@ class JPPanelTests(unittest.TestCase):
             umas.save_one("viewer",{"card_id":107501,"talent_level":99})
             self.assertEqual(save["card_collection"][0]["talent_level"],5)
 
+    def test_unknown_cap_does_not_block_safe_bulk_edits(self):
+        sys.path.insert(0,str(ROOT))
+        self.addCleanup(sys.path.remove,str(ROOT))
+        from admin_panel.ops import umas
+        cards = [{"id":107501,"chara_id":1075,"default_rarity":3,"max_rarity":5,"piece_id":107501},
+                 {"id":114901,"chara_id":1149,"default_rarity":3,"max_rarity":5,"piece_id":114901}]
+        saved = {"card_collection":[{"card_id":107501,"talent_level":6,"rarity":3}]}
+        with region.use_region("jp"), patch.object(umas,"region_name",return_value="jp"), \
+                patch.object(umas,"uma_catalog",return_value={"cards":cards,"max_talent":7}), \
+                patch.object(umas,"load",return_value=saved), patch.object(umas,"save"), \
+                patch.object(card_metadata,"repair"), patch.object(card_potential,"limits",return_value={}):
+            umas.apply("viewer",{"action":"give","ids":[107501,114901],"talent":1})
+            self.assertEqual([x["talent_level"] for x in saved["card_collection"]],[6,1])
+            umas.save_one("viewer",{"card_id":107501,"talent_level":6,"rarity":4})
+            self.assertEqual(saved["card_collection"][0]["talent_level"],6)
+            self.assertEqual(saved["card_collection"][0]["rarity"],4)
+
+    def test_numeric_text_dates_and_unknown_group(self):
+        self.db.execute("DROP TABLE card_talent_level_upgrade_item")
+        self.db.executescript("""
+            CREATE TABLE card_talent_level_upgrade_item (
+                talent_group_id INT, upgrade_talent_level INT, start_date TEXT);
+            INSERT INTO card_talent_level_upgrade_item VALUES
+                (1075,5,'1'), (1075,7,'9999999999'),
+                (1149,6,'1970-01-01T00:00:00+00:00'),
+                (1144,5,'0'), (1144,7,'unparseable');
+        """)
+        with region.use_region("jp"):
+            self.assertEqual(card_potential.limits(now=10), {107501:5,114901:6})
+            state = {"card_collection":[{"card_id":114401,"talent_level":7}]}
+            self.assertEqual(card_potential.repair(state), 0)
+            self.assertEqual(card_potential.edit_level(7,7,None),7)
+            self.assertEqual(card_potential.edit_level(1,"max",None),1)
+            self.assertEqual(card_potential.edit_level(7,1,None),1)
+            with self.assertRaises(ValueError):
+                card_potential.edit_level(1,7,None)
+
+    def test_legacy_target_level_and_missing_groups(self):
+        self.db.executescript("""
+            DROP TABLE card_talent_level_upgrade_item;
+            CREATE TABLE card_talent_upgrade(talent_group_id INT, talent_level INT);
+            INSERT INTO card_talent_upgrade VALUES(1075,5),(1149,4);
+        """)
+        with region.use_region("jp"):
+            self.assertEqual(card_potential.limits(now=10),{107501:5,114901:4})
+
+    def test_jp_local_art_preserves_previous_cache_on_failure(self):
+        spec = importlib.util.spec_from_file_location("importer",ROOT/"tools/import_gacha_banner_art.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root/"master.mdb"
+            with sqlite3.connect(db_path) as db:
+                self.db.backup(db)
+            art, src = root/"art", root/"source"
+            (art/"jp").mkdir(parents=True)
+            src.mkdir()
+            (art/"30101.png").write_bytes(b"global")
+            (art/"jp/30101.png").write_bytes(b"previous")
+            (src/"30101.png").write_bytes(b"invalid")
+            with patch.object(module,"ART_ROOT",art), patch.object(module,"CACHE_ROOT",root/"meta"):
+                self.assertEqual(module.import_jp_local(db_path,src),2)
+                self.assertEqual((art/"jp/30101.png").read_bytes(),b"previous")
+                self.assertEqual((art/"30101.png").read_bytes(),b"global")
+                self.assertFalse((root/"meta/jp/banner_art_manifest.json").exists())
+                import struct
+                import zlib
+                def chunk(kind, data):
+                    return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data))
+                png = (b"\x89PNG\r\n\x1a\n"
+                       +chunk(b"IHDR",struct.pack(">IIBBBBB",512,188,8,2,0,0,0))
+                       +chunk(b"IDAT",zlib.compress((b"\0"*(512*3+1))*188))
+                       +chunk(b"IEND",b""))
+                (src/"30101.png").write_bytes(png)
+                self.assertEqual(module.import_jp_local(db_path,src),0)
+                self.assertEqual((art/"jp/30101.png").read_bytes(),png)
+                self.assertEqual((art/"30101.png").read_bytes(),b"global")
+                stamp = (art/"jp/30101.png").stat().st_mtime_ns
+                self.assertEqual(module.import_jp_local(db_path,src),0)
+                self.assertEqual((art/"jp/30101.png").stat().st_mtime_ns,stamp)
+                (src/"30101.png").write_bytes(png[:-1])
+                self.assertEqual(module.import_jp_local(db_path,src),2)
+                self.assertEqual((art/"jp/30101.png").read_bytes(),png)
+
+
     def test_explicit_banner_selection_and_ladder(self):
         with patch.object(gacha,"_banner_config",return_value={}), \
              patch.object(gacha,"_ticket_gated_banners",return_value={}), \
@@ -94,6 +180,48 @@ class JPPanelTests(unittest.TestCase):
                 self.assertEqual(gacha.visible_banner_ids({}),[30101,50240,50241])
             with region.use_region("global"):
                 self.assertEqual(gacha.visible_banner_ids({}),[30101])
+
+    def test_panel_config_roundtrip_empty_selection(self):
+        from app import config
+        sys.path.insert(0,str(ROOT))
+        self.addCleanup(sys.path.remove,str(ROOT))
+        from admin_panel.ops import gacha as admin
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jp_path, global_path = root/"jp.json",root/"global.json"
+            jp_path.write_text(json.dumps({"resource_version":"123","visible_gacha_ids":[30101]}))
+            global_path.write_text('{"visible_gacha_ids":[99999]}')
+            with region.use_region("jp"), patch.object(region,"PROCESS_REGION","jp"), \
+                    patch.object(admin,"region_name",return_value="jp"), \
+                    patch.object(config,"CONFIG_PATH",str(jp_path)), \
+                    patch.object(config,"_cache",{"mtime":None,"data":{}}), \
+                    patch.object(admin,"_banner_catalog",return_value=[{"id":30101}]):
+                self.assertEqual(config.get("visible_gacha_ids"),[30101])
+                admin.set_visible(None,{"visible_ids":[]})
+                self.assertEqual(config.get("visible_gacha_ids"),[])
+                admin.set_visible(None,{"visible_ids":None})
+                self.assertIsNone(config.get("visible_gacha_ids"))
+            self.assertEqual(json.loads(global_path.read_text()),{"visible_gacha_ids":[99999]})
+
+    def test_final_wire_selection_and_regional_isolation(self):
+        data = {"gacha_info_list":[{"id":30101},{"id":30102},{"id":50241}],
+                "gacha_select_pickup_info_array":[{"gacha_id":30101},{"gacha_id":30102}],
+                "gacha_select_stepup_info_array":[{"stepup_id":50240},{"stepup_id":50250}]}
+        response = {"data_headers":{"result_code":1},"data":copy.deepcopy(data)}
+        ladder = lambda gid: (50240, 2) if gid == 50241 else None
+        with patch.object(gacha,"_visible_gacha_ids",return_value={30101,50240,50241}):
+            with region.use_region("global"):
+                gacha.finalize_jp_selection(response,ladder)
+                self.assertEqual(response["data"],data)
+            with region.use_region("jp"):
+                gacha.finalize_jp_selection(response,ladder)
+                self.assertEqual([x["id"] for x in response["data"]["gacha_info_list"]],[30101,50241])
+                self.assertEqual(response["data"]["gacha_select_pickup_info_array"],[{"gacha_id":30101}])
+                self.assertEqual(response["data"]["gacha_select_stepup_info_array"],[{"stepup_id":50240}])
+                response["data_headers"]["result_code"] = 205
+                before = copy.deepcopy(response)
+                gacha.finalize_jp_selection(response,ladder)
+                self.assertEqual(response,before)
 
     def test_jp_master_banner_art_and_translation(self):
         spec = importlib.util.spec_from_file_location("importer",ROOT/"tools/import_gacha_banner_art.py")

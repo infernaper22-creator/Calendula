@@ -173,8 +173,17 @@ panel now calculates each card's maximum from its own `talent_group_id`
 and released `card_talent_level_upgrade_item` rows, using the same wall
 clock as JP's existing talent upgrade handler. Bulk “max” is per card;
 numeric values are clamped on the backend, and the single-card editor
-only offers valid levels. Missing master data refuses explicit potential
-edits instead of guessing. Login repairs proven excess levels in the
+only offers valid levels. The date filter now handles numeric text and ISO dates explicitly instead
+of comparing incompatible SQLite storage classes. Older per-group target
+level rows are supported. Unknown maxima allow keeping the current value
+or choosing Lv1; unknown groups are never repaired. The live master is
+not shipped in the repo: inspect the local schema without reading saves:
+
+```powershell
+cd server
+python -m app.card_potential --master "C:\path\to\JP\master.mdb"
+```
+ Login repairs proven excess levels in the
 current save and clamps hint levels only when above the corrected tier's
 limit. Valid levels, skill IDs, items, currencies, fans, career and support
 cards are not changed. No source master or Global save is rewritten.
@@ -191,24 +200,23 @@ after replacing it. The game master is not changed. Credits: [UmaTL/Hachimi
 English translations](https://github.com/UmaTL/hachimi-tl-en) and
 [GameTora](https://gametora.com/umamusume).
 
-JP artwork has a separate local cache at `admin_panel/cache/icons/banner/jp/`
-and a separate manifest under `admin_panel/cache/gacha_sources/jp/`. The
-optional refresh reads only banner/image associations from the local JP
-master; the existing bounded importer uses the GameTora JP image path
-candidate, caches 404s and stops on network/rate-limit failures. The source
-image URL pattern is not verified against a live JP download in this
-development environment; missing artwork stays missing, not replaced by
-a Global image. Use only artwork you are permitted to access/use. The panel
-itself remains offline; no official game API calls were added. To refresh:
- 
+JP artwork has a separate cache at `admin_panel/cache/icons/banner/jp/`.
+The earlier speculative GameTora JP URL was not confirmed, and routing JP
+only to its new cache made old previews disappear. The panel first tries
+the JP cache, then explicitly labels legacy same-ID previews as region
+unverified; if both fail it reports no cached artwork. Legacy files
+remain where they are. No Global cache is overwritten.
+
+Supply PNGs you have permission to use, named by JP gacha ID, in
+`admin_panel/cache/gacha_sources/jp/artwork/` (or use `--jp-art-dir`).
+`--sync-jp-banner-art` imports this source, validates PNG chunks, preserves
+existing artwork on failure and reports counts. A missing source is not
+a successful download. The association in master banner_data is not
+evidence of a particular remote URL. A working automatic JP remote
+artwork source has **not** been established; the panel remains offline.
+
 ```powershell
 .\start-jp.ps1 --sync-jp-banner-art
-```
-
-Or invoke the importer directly, supplying the actual JP master:
-
-```powershell
-python tools/import_gacha_banner_art.py --region jp --master "C:\path\to\JP\master.mdb" --limit 10
 ```
 
 The JP server now considers direct pools and `gacha_odds_id` references in
@@ -216,18 +224,13 @@ the catalogue, uses the same indirect pool when resolving a banner, and
 expands selected step-up ladder IDs to their rungs so advancement does not
 become unpullable. The panel refuses banners without a known pool and the
 server respects explicit selections over its own date/age/odds visibility
-rules; ticket and already-used one-time offer restrictions remain. The JP
-index logs its final effective banner IDs after step-up adaptation when a
-custom selection is configured. This is server-side evidence, not proof
-the client shows historic banners. If the client still shows only active
-official-date banners while the log has the selected IDs, the remaining
-difference is client-side schedule/rendering; this change deliberately
-does not edit the installed game master or client. Reopen Scout and compare
-the selected IDs against `JP gacha/index effective banner IDs` in
-`server/logs/server_jp.log`.
+rules; ticket and already-used one-time offer restrictions remain. The JP index applies the explicit selection again after response adaptation,
+before serialization; the associated step-up and pickup arrays are filtered
+with it. Administrative writes verify readback through the Scout config
+loader. Check `JP Scout wire: selected=... sent=...` after reopening Scout.
+If the wire IDs match but the displayed IDs differ, client rendering remains
+unverified; no client or installed master is modified.
 
-Validation: 4 new focused offline tests plus 14 previous JP card regressions
-passed on synthetic SQLite master/state and the versioned JP login schema.
-Admin operation tests mock the catalogue/save and hint-cap callbacks where
-appropriate. JavaScript syntax checked. No real JP master, client, external
-artwork download, or complete translation coverage verified.
+Regression evidence: 24 targeted offline tests with synthetic SQLite and
+existing JP fixture/shape tests; no actual JP master, live image source,
+or real client was available to validate end-to-end.

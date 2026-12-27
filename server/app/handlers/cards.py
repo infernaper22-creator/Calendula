@@ -46,7 +46,7 @@ import time
 
 from .. import event_engine
 from .. import gametora
-from .. import master_data
+from .. import master_data, card_potential
 from .. import state as state_store
 from . import collection, note_archive, registry, shop
 from .stories import _grant_reward
@@ -212,7 +212,7 @@ def _jp_talent_bill(talent_group_id: int, now_level: int, new_level: int):
         "SELECT * FROM card_talent_level_upgrade_item WHERE talent_group_id=? "
         "AND talent_level=? AND upgrade_talent_level=?",
         (talent_group_id, now_level, new_level))
-    if row is None or int(row["start_date"] or 0) > time.time():
+    if row is None or card_potential.released(row["start_date"], time.time()) is not True:
         return None
     money = master_data.query_one(
         "SELECT money_num FROM card_talent_level_upgrade_money "

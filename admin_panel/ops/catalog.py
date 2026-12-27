@@ -113,10 +113,10 @@ def uma_catalog() -> dict:
     caps = card_potential.limits()
     if caps is None:
         caps = {}
-    cards = [{**c, "max_potential": caps.get(c["id"], 1),
+    cards = [{**c, "max_potential": caps.get(c["id"]),
               "native_name": native_text(6, c["chara_id"]), "native_title": native_text(5, c["id"])}
              for c in base["cards"]]
-    return {**base, "cards": cards, "max_talent": max((c["max_potential"] for c in cards), default=1)}
+    return {**base, "cards": cards, "max_talent": max((c["max_potential"] or 1 for c in cards), default=1)}
 
 
 

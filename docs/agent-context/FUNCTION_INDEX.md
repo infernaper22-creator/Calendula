@@ -10,6 +10,8 @@
 
 **Panel JP (base `16e46bd`):** se actualizan fichas del potencial regional, normalización de login, panel/catálogos/etiquetas, gacha, adaptador JP, importador de imágenes y launcher, con referencias inversas y rutas afectadas. El índice completo conserva su referencia congelada; no se regeneran fichas ajenas. 18 pruebas focalizadas superadas (4 nuevas y 14 anteriores); sin cliente real ni descarga real de artwork. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#jp-panel-per-card-potential-english-labels-and-banner-selection).
 
+**Regresiones panel JP (base `92335bd`):** fichas de límites regionales y diagnóstico, panel de cartas/banners, importador local, selector Scout y límite de respuesta final, launcher y pruebas actualizadas; referencias inversas y rutas remapeadas. 24 pruebas focalizadas sobre SQLite sintético y pruebas JP anteriores. No se verificó el master local real, el cliente ni una fuente remota JP de imágenes. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#jp-panel-per-card-potential-english-labels-and-banner-selection).
+
 ## Uso mínimo (agentes y desarrolladores)
 
 1. Leer [README.md](README.md) y [coverage.json](index/coverage.json); comprobar si los blobs fuente cambiaron desde el commit base. Un commit solo documental no invalida el índice.

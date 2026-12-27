@@ -691,6 +691,30 @@ def has_unseen_banners(full_state: dict) -> bool:
     return any(gid not in seen for gid in visible_banner_ids(full_state))
 
 
+def finalize_jp_selection(resp, ladder_of):
+    """Enforce the existing JP selection at the final successful wire boundary.
+
+    Preserve refusals and account-specific eligibility; do not manufacture
+    entries or change master dates. Related pickup/step-up arrays must agree.
+    """
+    if region.CURRENT_REGION.get() != "jp" or (resp.get("data_headers") or {}).get("result_code", 1) != 1:
+        return
+    allowed = _visible_gacha_ids()
+    data = resp.get("data")
+    if allowed is None or not isinstance(data, dict):
+        return
+    rows = data.get("gacha_info_list") or []
+    data["gacha_info_list"] = [row for row in rows if row.get("id") in allowed]
+    actual = {row["id"] for row in data["gacha_info_list"]}
+    active_ladders = {hit[0] for gid in actual if (hit := ladder_of(gid))}
+    for key, id_key, identities in (
+            ("gacha_select_pickup_info_array", "gacha_id", actual),
+            ("gacha_select_stepup_info_array", "stepup_id", active_ladders)):
+        if isinstance(data.get(key), list):
+            data[key] = [row for row in data[key] if row.get(id_key) in identities]
+    log.info("JP Scout wire: selected=%s sent=%s", sorted(allowed), sorted(actual))
+
+
 def handle_index(payload: dict) -> dict:
     viewer_id = payload["viewer_id"]
     full_state = state_store.get_state(viewer_id) or {}

@@ -460,9 +460,11 @@ def main() -> None:
     if args.region == "jp" and args.sync_jp_banner_art:
         tool = ROOT / "tools" / "import_gacha_banner_art.py"
         try:
-            subprocess.run([str(VENV_PY), str(tool), "--region", "jp", "--master",
+            result = subprocess.run([str(VENV_PY), str(tool), "--region", "jp", "--master",
                             os.environ["MASTER_MDB_PATH"], "--auto", "--limit", "10",
                             "--delay", "3"], cwd=ROOT, timeout=240, check=False)
+            if result.returncode:
+                say("  JP banner artwork refresh incomplete; cached images retained.")
         except (OSError, subprocess.TimeoutExpired) as exc:
             say(f"  JP banner artwork refresh skipped: {exc}")
     start(args.region, info, key, cert, args.reload, not (args.no_admin or args.reload))

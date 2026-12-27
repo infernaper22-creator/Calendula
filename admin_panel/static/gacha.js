@@ -156,7 +156,8 @@ export const gachaWin = {
             const start = dateLabel(b.start_date), end = dateLabel(b.end_date);
             const dates = start ? `${start}${end ? ` – ${end}` : ""}` : "";
             return `<div class="gacha-banner-card ${checked ? "on" : ""}" style="display:flex;flex-direction:column;min-width:0;gap:7px;padding:9px;border:1px solid ${checked ? "var(--accent)" : "var(--line)"};border-radius:11px;background:var(--panel);overflow:hidden">
-              <img src="/banner-art/${store.region === "jp" ? "jp/" : ""}${b.id}" alt="" loading="lazy" onerror="this.hidden=true" style="display:block;width:100%;aspect-ratio:512/188;object-fit:contain;border-radius:6px;background:var(--panel-2)">
+              <img src="/banner-art/${store.region === "jp" ? "jp/" : ""}${b.id}" alt="" loading="lazy" onerror="if(this.dataset.legacy){this.style.display='none';this.nextElementSibling.textContent='No artwork cached';}else if(this.dataset.jp){this.dataset.legacy='1';this.nextElementSibling.textContent='Legacy preview (region unverified)';this.src='/banner-art/${b.id}';}else{this.style.display='none';}" data-jp="${store.region === "jp" ? "1" : ""}" style="display:block;width:100%;aspect-ratio:512/188;object-fit:contain;border-radius:6px;background:var(--panel-2)">
+              <span class="faint" style="font-size:11px"></span>
               <span style="display:block;min-width:0;padding:0 2px"><b title="${esc(label)}" style="display:block;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" aria-label="${esc(label)}">${esc(label)}</b>
                 <span class="faint" style="display:block;margin-top:4px;font-size:11px">${esc(b.kind)} · #${b.id}${b.pickup_ids?.length > 1 ? ` · ${b.pickup_ids.length} featured` : b.pickup_id ? ` · Pickup ${b.pickup_id}` : ""}</span>
                 ${dates ? `<span class="faint" style="display:block;margin-top:3px;font-size:11px">${esc(dates)}</span>` : ""}

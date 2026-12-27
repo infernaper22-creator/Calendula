@@ -134,10 +134,23 @@ def apply(viewer, args):
         raise OpError("action is give, set or remove.")
 
     rarity, talent, hints = args.get("rarity"), args.get("talent"), args.get("hints")
-    if region_name() == "jp" and talent not in (None, ""):
-        caps = card_potential.limits()
-        if caps is None or any(cid not in caps for cid in ids):
-            raise OpError("JP potential limits unavailable for selected cards; check regional master.")
+    jp = region_name() == "jp"
+    caps = (card_potential.limits() or {}) if jp else {}
+    # Validate only entries that the operation will actually touch, before
+    # editing any inventory. Unknown maxima must not block unrelated edits.
+    levels = {}
+    if talent not in (None, ""):
+        for cid in ids:
+            entry = by_id.get(cid)
+            if (entry is not None and action == "give") or (
+                    entry is None and action == "set" and not args.get("give_missing")):
+                continue
+            try:
+                levels[cid] = card_potential.edit_level(
+                    (entry or {}).get("talent_level", 1), talent,
+                    caps.get(cid) if jp else top_talent)
+            except ValueError as exc:
+                raise OpError(f"Card {cid}: {exc}") from exc
     added = changed = 0
     for cid in ids:
         meta = cards[cid]
@@ -155,10 +168,8 @@ def apply(viewer, args):
         if rarity not in (None, ""):
             r = meta["max_rarity"] if rarity == "max" else int(rarity)
             e["rarity"] = max(meta["default_rarity"], min(meta["max_rarity"], r))
-        if talent not in (None, ""):
-            card_max = caps[cid] if region_name() == "jp" else top_talent
-            t = card_max if talent == "max" else int(talent)
-            e["talent_level"] = max(1, min(card_max, t))
+        if cid in levels and levels[cid] != e.get("talent_level"):
+            e["talent_level"] = levels[cid]
             _clamp_hints(e)
         if hints not in (None, ""):
             _set_hints(e, hints, bool(args.get("all_skills")))
@@ -187,14 +198,13 @@ def save_one(viewer, args):
     if args.get("rarity") is not None:
         e["rarity"] = max(meta["default_rarity"], min(meta["max_rarity"], int(args["rarity"])))
     if args.get("talent_level") is not None:
-        if region_name() == "jp":
-            caps = card_potential.limits()
-            if caps is None or card_id not in caps:
-                raise OpError("JP potential limit unavailable for this card; check regional master.")
-            card_max = caps[card_id]
-        else:
-            card_max = uma_catalog()["max_talent"]
-        e["talent_level"] = max(1, min(card_max, int(args["talent_level"])))
+        card_max = ((card_potential.limits() or {}).get(card_id)
+                    if region_name() == "jp" else uma_catalog()["max_talent"])
+        try:
+            e["talent_level"] = card_potential.edit_level(
+                e.get("talent_level", 1), args["talent_level"], card_max)
+        except ValueError as exc:
+            raise OpError(str(exc)) from exc
     card_potential.repair(full_state)
     if args.get("create_time"):
         e["create_time"] = str(args["create_time"])

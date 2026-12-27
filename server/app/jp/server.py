@@ -195,6 +195,9 @@ def _process(endpoint, headers, decoded):
         payload = decoded.payload if isinstance(decoded.payload, dict) else {}
         with custom_support.request_context(headers, payload):
             resp = custom_support.project(handle(endpoint, payload, decoded.sid))
+            if endpoint == "gacha/index":
+                from ..handlers import gacha
+                gacha.finalize_jp_selection(resp, features.stepup.ladder_of)
             card_diagnostics.observe("wire", endpoint, resp)
     finally:
         endpoints.CURRENT_REQUEST.reset(token)
