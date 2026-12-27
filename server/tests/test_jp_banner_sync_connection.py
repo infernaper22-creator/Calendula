@@ -216,6 +216,131 @@ class JPConnectionTests(unittest.TestCase):
                     worker.join()
 
 
+    def test_jp_local_pki_default_trust_and_legacy_isolation(self):
+        import jp_local_tls as local
+        launcher = load_module("jp_launcher_local_pki", ROOT / "server/launcher.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            certs = root / "certs"
+            with patch.object(launcher, "SERVER", root), patch.object(launcher, "ROOT", root):
+                global_key, global_cert = launcher.ensure_cert("server")
+                old_key, old_cert = launcher.ensure_cert("jp")
+                originals = {p: p.read_bytes() for p in (global_key, global_cert, old_key, old_cert)}
+                folder = local.prepare(certs)
+                self.assertEqual(set(p.name for p in folder.iterdir()),
+                                 {"server.key.pem", "server.cert.pem", "ca.cert.pem"})
+                existing = {p: p.read_bytes() for p in folder.iterdir()}
+                self.assertEqual(local.prepare(certs), folder)
+                self.assertEqual(existing, {p: p.read_bytes() for p in folder.iterdir()})
+                self.assertEqual(launcher.ensure_cert("jp"), (old_key, old_cert))
+                # Only a successful explicit setup in production publishes this marker.
+                local.set_active(folder, True)
+                key, cert, ca = local.configured_paths(certs)
+                self.assertEqual(launcher.ensure_cert("jp"), (key, cert))
+                self.assertEqual(launcher.ensure_cert("server"), (global_key, global_cert))
+                self.assertEqual(originals, {p: p.read_bytes() for p in originals})
+                class Handler(BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        self.send_response(405)
+                        self.end_headers()
+
+                    def log_message(self, *_):
+                        pass
+
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.load_cert_chain(cert, key)
+                empty = root / "empty-trust-dir"
+                empty.mkdir()
+                with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                    server.socket = context.wrap_socket(server.socket, server_side=True)
+                    worker = threading.Thread(target=server.serve_forever, daemon=True)
+                    worker.start()
+                    try:
+                        with patch.dict(os.environ, {"SSL_CERT_FILE": str(old_cert), "SSL_CERT_DIR": str(empty)}):
+                            self.assertEqual(launcher.probe_local_tls(server.server_port, cert, ca=ca)["http_status"], 405)
+                            bad = launcher.probe_local_tls(server.server_port, cert, default_trust=True)
+                            self.assertFalse(bad["trusted_local_certificate"], bad)
+                        with patch.dict(os.environ, {"SSL_CERT_FILE": str(ca), "SSL_CERT_DIR": str(empty)}):
+                            good = launcher.probe_local_tls(server.server_port, cert, default_trust=True)
+                            self.assertEqual(good["http_status"], 405, good)
+                    finally:
+                        server.shutdown()
+                        worker.join()
+                local.set_active(folder, False)
+                self.assertEqual(launcher.ensure_cert("jp"), (old_key, old_cert))
+                self.assertEqual(originals, {p: p.read_bytes() for p in originals})
+
+    def test_jp_local_pki_invalid_bundle_fails_closed(self):
+        import jp_local_tls as local
+        with tempfile.TemporaryDirectory() as tmp:
+            certs = Path(tmp)
+            folder = local.prepare(certs)
+            local.set_active(folder, True)
+            (folder / "active").write_text("different-fingerprint", encoding="ascii")
+            with self.assertRaises(ValueError):
+                local.configured_paths(certs)
+            local.set_active(folder, False)
+            (folder / "server.key.pem").write_bytes(b"invalid")
+            with self.assertRaises(ValueError):
+                local.prepare(certs)
+            self.assertEqual((folder / "server.key.pem").read_bytes(), b"invalid")
+
+    def test_jp_local_pki_activation_only_after_approved_trust(self):
+        import jp_local_tls as local
+        launcher = load_module("jp_launcher_trust_setup", ROOT / "server/launcher.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            certs = root / "certs"
+            with patch.object(launcher, "SERVER", root), patch.object(launcher, "WINDOWS", True), \
+                    patch.object(launcher, "port_free", return_value=True), \
+                    patch.object(local, "change_current_user_trust") as trust:
+                with patch.object(launcher, "ask", return_value=False):
+                    launcher.configure_jp_local_tls(remove=False)
+                trust.assert_not_called()
+                self.assertFalse((certs / local.FOLDER / "active").exists())
+                with patch.object(launcher, "ask", return_value=True):
+                    trust.side_effect = RuntimeError("store refused")
+                    with self.assertRaises(SystemExit):
+                        launcher.configure_jp_local_tls(remove=False)
+                    self.assertFalse((certs / local.FOLDER / "active").exists())
+                    trust.side_effect = None
+                    launcher.configure_jp_local_tls(remove=False)
+                    self.assertTrue((certs / local.FOLDER / "active").exists())
+                    launcher.configure_jp_local_tls(remove=True)
+                    self.assertFalse((certs / local.FOLDER / "active").exists())
+                    self.assertFalse(trust.call_args.kwargs["install"])
+                    self.assertEqual(trust.call_args.kwargs["approved_fingerprint"],
+                                     local.fingerprint(certs / local.FOLDER / "ca.cert.pem"))
+
+    def test_jp_local_pki_store_operation_exact_current_user_ca(self):
+        import base64
+        import hashlib
+        from types import SimpleNamespace
+        import jp_local_tls as local
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = local.prepare(root / "certs")
+            expected = local.fingerprint(folder / "ca.cert.pem")
+            exe = root / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            with patch.object(local, "WINDOWS", True), patch.dict(os.environ, {"SystemRoot": str(root)}), \
+                    patch.object(local.subprocess, "run", return_value=SimpleNamespace(
+                        returncode=0, stdout="OK")) as run:
+                with self.assertRaises(ValueError):
+                    local.change_current_user_trust(folder, True, approved_fingerprint="0" * 64)
+                run.assert_not_called()
+                for install in (True, False):
+                    local.change_current_user_trust(folder, install, approved_fingerprint=expected)
+                    args, kwargs = run.call_args
+                    script = args[0][-1]
+                    self.assertIn("X509Store]::new('Root', 'CurrentUser')", script)
+                    self.assertNotIn("LocalMachine", script)
+                    self.assertEqual(kwargs["env"]["UMA_JP_CA_ACTION"], "add" if install else "remove")
+                    der = base64.b64decode(kwargs["env"]["UMA_JP_CA_DER"])
+                    self.assertEqual(hashlib.sha256(der).hexdigest(), expected)
+                    self.assertEqual(kwargs["env"]["UMA_JP_CA_HASH"], expected.upper())
+
     def test_explicit_and_default_tls_trust_are_distinct(self):
         launcher = load_module("jp_launcher_trust", ROOT / "server/launcher.py")
         with tempfile.TemporaryDirectory() as tmp:

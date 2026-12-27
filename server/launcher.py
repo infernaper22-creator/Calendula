@@ -118,6 +118,13 @@ def in_venv() -> bool:
 def ensure_cert(name: str) -> tuple[Path, Path]:
     step("TLS certificate")
     certs = SERVER / "certs"
+    if name == "jp":
+        import jp_local_tls
+        key, cert, ca = jp_local_tls.configured_paths(certs)
+        if ca is not None:
+            jp_local_tls.validate(ca.parent)
+            say("  JP local TLS: explicitly enabled development certificate")
+            return key, cert
     key_path, cert_path = certs / f"{name}.key.pem", certs / f"{name}.cert.pem"
     if key_path.exists() and cert_path.exists():
         say(f"  ok ({cert_path.relative_to(ROOT)})")
@@ -400,7 +407,7 @@ def listener_leaf_der(cert: Path) -> bytes:
 
 
 def probe_local_tls(port: int, cert: Path, *, http_timeout: float = 10.0,
-                    default_trust: bool = False) -> dict:
+                    default_trust: bool = False, ca: Path | None = None) -> dict:
     """Verify direct loopback TLS and a harmless HTTP response in separate stages.
 
     TCP/TLS keep their short timeout; HTTP has its own bounded deadline.
@@ -414,7 +421,7 @@ def probe_local_tls(port: int, cert: Path, *, http_timeout: float = 10.0,
 
     report = {"tcp": False, "trusted_local_certificate": False, "http_status": None,
               "stage": "tcp", "elapsed_ms": {}, "http_timeout_seconds": http_timeout,
-              "trust_source": "python_default_context" if default_trust else "configured_pem"}
+              "trust_source": "python_default_context" if default_trust else ("configured_ca" if ca else "configured_pem")}
     started = time.monotonic()
     stage_started = started
 
@@ -429,7 +436,7 @@ def probe_local_tls(port: int, cert: Path, *, http_timeout: float = 10.0,
         with socket.create_connection((HOST, port), timeout=3) as raw:
             report["tcp"] = True
             next_stage("tls")
-            context = ssl.create_default_context() if default_trust else ssl.create_default_context(cafile=str(cert))
+            context = ssl.create_default_context() if default_trust else ssl.create_default_context(cafile=str(ca or cert))
             with context.wrap_socket(raw, server_hostname=HOST) as tls:
                 expected = listener_leaf_der(cert)
                 if tls.getpeercert(binary_form=True) != expected:
@@ -672,10 +679,15 @@ def diagnose_jp_connection(redirect_config: Path | None = None, redirect_log: Pa
     arm_port = int(os.environ.get("UMA_JP_ARM_PORT", "8090"))
     # Independent connections: one success or timeout is not evidence of a
     # stable association with the state of a system proxy.
-    cert = SERVER / "certs" / "jp.cert.pem"
-    samples = [probe_local_tls(info["port"], cert) for _ in range(3)]
+    import jp_local_tls
+    try:
+        _, cert, ca = jp_local_tls.configured_paths(SERVER / "certs")
+    except (OSError, ValueError) as exc:
+        return {"expected_listener": expected, "tls_configuration_error": type(exc).__name__ + ": " + str(exc)}
+    samples = [probe_local_tls(info["port"], cert, ca=ca) for _ in range(3)]
     report = {
         "expected_listener": expected,
+        "jp_local_tls_enabled": ca is not None,
         "diagnostic_runtime": {"python": platform.python_version(), "pid": os.getpid()},
         "direct_https": samples[0],
         "direct_https_samples": samples,
@@ -729,10 +741,50 @@ def start(region: str, info: dict, key: Path, cert: Path, reload: bool, admin: b
     sys.exit(code)
 
 
+def configure_jp_local_tls(*, remove: bool) -> None:
+    """Explicit, one-time local development trust setup or rollback, without starting JP."""
+    import jp_local_tls
+
+    if not WINDOWS:
+        die("JP local certificate trust setup is for Windows only.")
+    if not port_free(REGIONS["jp"]["port"]):
+        die("Stop the JP server before changing its TLS configuration.")
+    try:
+        certs = SERVER / "certs"
+        folder = certs / jp_local_tls.FOLDER if remove else jp_local_tls.prepare(certs)
+        jp_local_tls.validate(folder, check_validity=not remove)
+        root = jp_local_tls.fingerprint(folder / "ca.cert.pem")
+        say(f"  Local JP CA SHA-256: {root}")
+        if remove:
+            question = "Remove ONLY this CA from your CurrentUser Root store and restore the old JP certificate?"
+        else:
+            say("  This adds a dedicated local development CA to your Windows CurrentUser Root store.")
+            say("  Its one-time signing key was not saved; the only issued server certificate is for loopback.")
+            question = "Approve this exact local CA and activate its JP certificate?"
+        if not ask(question):
+            say("  No trust or activation changes made.")
+            return
+        jp_local_tls.change_current_user_trust(folder, install=not remove, approved_fingerprint=root)
+        if not remove:
+            jp_local_tls.validate(folder)
+        jp_local_tls.set_active(folder, active=not remove, approved_fingerprint=root)
+        say("  JP local TLS removed; existing certificates retained." if remove else
+            "  JP local TLS enabled. Start JP normally, then test direct HTTPS with Fiddler closed.")
+    except Exception as exc:
+        # Never continue normal startup after an incomplete trust operation.
+        die(f"JP local TLS setup could not finish ({type(exc).__name__}: {exc}). "
+            "No automatic trust retry or fallback; verify the exact CA before retrying.")
+
+
 def main() -> None:
     global ASSUME_YES
     ap = argparse.ArgumentParser(description="Set up and start the UmaPS server.")
     ap.add_argument("--region", choices=REGIONS, required=True)
+    tls_group = ap.add_mutually_exclusive_group()
+    tls_group.add_argument("--setup-jp-local-tls", action="store_true",
+                           help="explicit Windows CurrentUser trust setup for JP only; exits without starting")
+    tls_group.add_argument("--remove-jp-local-tls", action="store_true",
+                           help="remove the exact JP development CA and restore legacy JP certificate")
     ap.add_argument("--sync-jp-banner-art", action="store_true", help="opt-in JP panel artwork refresh (community source)")
     ap.add_argument("--diagnose-jp-connection", action="store_true",
                     help="read-only JP connection report while the server is running; does not launch")
@@ -747,6 +799,12 @@ def main() -> None:
     ap.add_argument("--yes", "-y", action="store_true", help="answer yes to every prompt")
     args = ap.parse_args()
     ASSUME_YES = args.yes
+    tls_setup = args.setup_jp_local_tls or args.remove_jp_local_tls
+    if tls_setup and (args.region != "jp" or args.diagnose_jp_connection or args.trace_jp_connection
+                      or args.sync_jp_banner_art or args.reload):
+        ap.error("JP local TLS setup/removal must be run separately for region jp")
+    if tls_setup and not WINDOWS:
+        ap.error("JP local TLS trust setup/removal is Windows-only")
     if args.mdb:
         mdb = Path(args.mdb).expanduser().resolve()
         if not mdb.is_file():
@@ -770,6 +828,10 @@ def main() -> None:
         env = dict(os.environ, UMAPS_LAUNCHER_STAGE2="1")
         rest = [a for a in sys.argv[1:] if a != "--reset-venv"]
         sys.exit(subprocess.call([str(VENV_PY), __file__, *rest], env=env))
+
+    if tls_setup:
+        configure_jp_local_tls(remove=args.remove_jp_local_tls)
+        return
 
     key, cert = ensure_cert(info["cert"])
     ensure_engines()

@@ -551,3 +551,112 @@ Native probe output handling, rejection, identity mismatch, timeout and
 certificate log marker distinction were tested with mocks. Windows/.NET,
 actual Hachimi DLL, Fiddler and the game client were not executed here;
 the definitive cause of the owner's failure is still unconfirmed.
+
+### Explicit JP Windows local TLS setup (2026-12-27, base 63974ee)
+
+The owner's subsequent report with Fiddler closed establishes a real
+trust failure: three explicit-PEM HTTPS requests returned 405, but the
+normal Python TLS context rejected the self-signed listener
+(`SSLCertVerificationError`, verify code 18) and the standard Windows
+SslStream probe returned AuthenticationException. The log-tail marker
+distinguishes a native hook installation failure (1) from a missing
+crypt32 export (0); the arming listener and POST hook were reported
+operational. The plugin's native installer calls the Hachimi-provided
+interceptor and records a zero trampoline as failure. The reason for that
+zero is not available in the log (e.g. unavailable interceptor or
+interception failure); it is not an IL2CPP signature error. We do not
+attempt to make the existing policy-error override work, patch its
+signature, or relax TLS checks. Instead, use a properly issued and
+explicitly trusted local certificate, with ordinary chain and hostname
+validation.
+
+**One-time setup (Windows, same user account as the client):**
+
+1. Stop the JP server; close Fiddler and the game.
+2. Run from the repository root:
+
+```powershell
+.\start-jp.ps1 --setup-jp-local-tls
+```
+
+3. Review the displayed SHA-256 fingerprint and approve only your
+   locally generated development CA. The command modifies the
+   Windows **CurrentUser Root** trust store only after explicit approval.
+   Windows can display a separate certificate trust confirmation;
+   decline if the identity/fingerprint is unexpected. Never share the
+   private key or install a CA from a third party. Root trust affects
+   other applications using the same account's trust store; it is not
+   an application-specific trust store.
+4. The setup command exits without starting the server. Start JP as
+   usual:
+
+```powershell
+.\start-jp.ps1
+```
+
+5. With JP running and Fiddler closed, verify:
+
+```powershell
+.\start-jp.ps1 --diagnose-jp-connection
+```
+
+Expected: `jp_local_tls_enabled=true`, explicit configured-CA TLS 405,
+`default_trust_https.trusted_local_certificate=true` and
+`windows_native_tls.trusted_local_certificate=true`. These verify
+the actual certificate and normal trust paths, not the success of the
+game client. Then attempt the game connection. Do not ignore a failure
+or change verification settings.
+
+The dedicated directory `server/certs/jp-local-tls/` is gitignored.
+It contains only the public CA, the leaf certificate and the leaf
+private key plus an activation marker on successful trust setup.
+The self-signed CA has a 400-day lifetime, CA path length zero,
+critical name constraints for localhost and 127.0.0.1/32, and
+server-authentication usage. The 365-day end-entity certificate is
+issued once with exact DNS localhost and IP 127.0.0.1 SANs, server
+authentication EKU and no CA signing capability. The randomly generated
+CA signing key is never serialized or retained. The CA's name constraints
+are an additional defense, not a guarantee of how every trust-anchor
+implementation enforces constraints. Protect the leaf private key and
+the local project directory. This is for this local listener, not a
+general-purpose development CA or a remote host.
+
+Setup validates signatures, identities, subject alternative names,
+constraints, usages, certificate dates and key pairing before trust
+activation. It uses the approved SHA-256 fingerprint to add only the
+exact generated public CA, without a machine-wide install or permanent
+proxy, firewall, registry proxy, game-client, or Hachimi DLL change.
+A repeated setup reuses the same valid pair rather than issuing another
+root. Normal startup does not import certificates; with activation
+present it validates and uses the dedicated JP pair. Existing legacy JP
+and Global certificate/key pairs remain untouched. Diagnostics use the
+dedicated CA as explicit trust input, but still compare the actual
+server leaf and separately check ordinary OS trust.
+
+**Rollback:** stop JP and run
+`.\start-jp.ps1 --remove-jp-local-tls`. Review/approve removal of the
+same exact CA from CurrentUser Root. The command clears the activation
+marker after confirming the trust operation, leaves the generated files
+for audit/reuse and restores legacy JP selection. No other CA is removed.
+If Windows refuses the trust mutation or times out, no automatic retry
+or startup takes place; inspect the exact fingerprint in Windows
+certificate management. If a trust mutation succeeds but activation
+cannot be written, the CA may still be in the store: use the removal
+command before deleting/moving any bundle files. Expiry is deliberately
+not renewed silently: remove the old trust first, archive the complete
+inactive bundle elsewhere under your own control, then run explicit
+setup again.
+
+Microsoft documentation for the user store:
+https://learn.microsoft.com/en-us/powershell/module/pki/import-certificate
+
+Validation: 47 focused JP tests passed in isolated scratch storage,
+including a generated constrained CA plus leaf with real local TLS,
+explicit CA trust success, untrusted default rejection and trusted
+default success, generated bundle reuse, legacy/Global byte preservation,
+invalid bundle refusal, approval/failure sequencing, exact fingerprint
+and current-user store command tests. The Windows trust store operations
+were mocked; no real user store, game client or Fiddler was modified in
+the test environment. Confirm actual Windows trust and game login using
+the commands above. No game inventory, progress, sessions or transport
+implementation changed.

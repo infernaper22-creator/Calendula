@@ -18,6 +18,8 @@
 
 **Confianza TLS JP (base `ac1e0b7`):** se actualizan fichas del diagnóstico TLS explícito/predeterminado, prueba nativa de Windows, resumen de fallos del hook y pruebas. 43 pruebas focalizadas superadas; negociación nativa probada mediante mocks, no Windows real. El hook y los mecanismos de seguridad del cliente no se modifican. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#tls-trust-follow-up-2026-12-27-base-ac1e0b7).
 
+**PKI local JP (base `63974ee`):** se incorporan fichas de `server/jp_local_tls.py`, selección y diagnóstico del launcher y pruebas. 47 pruebas focalizadas superadas, incluido HTTPS real con CA/hoja locales y aislamiento; operaciones de Windows simuladas. El alta/reversión de la CA es explícita, no se modifica la DLL ni el protocolo. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#explicit-jp-windows-local-tls-setup-2026-12-27-base-63974ee).
+
 ## Uso mínimo (agentes y desarrolladores)
 
 1. Leer [README.md](README.md) y [coverage.json](index/coverage.json); comprobar si los blobs fuente cambiaron desde el commit base. Un commit solo documental no invalida el índice.

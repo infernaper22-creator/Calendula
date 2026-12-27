@@ -1,19 +1,19 @@
 {
   "source_ref": "68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761",
-  "python_files": 361,
-  "python_functions": 6686,
+  "python_files": 362,
+  "python_functions": 6702,
   "functions_by_kind": {
     "admin": 288,
-    "tool": 343,
+    "tool": 353,
     "runtime": 5565,
-    "test": 490
+    "test": 496
   },
   "auxiliary_files": 68,
   "auxiliary_candidates": 1323,
   "route_entries": 699,
-  "direct_test_reference_targets": 370,
+  "direct_test_reference_targets": 377,
   "errors": [],
-  "input_files": 429,
+  "input_files": 430,
   "method": "Python AST; Rust/JS lexical candidates only; no runtime validation",
   "incremental_update": {
     "paths": [
@@ -113,6 +113,15 @@
     "base_head": "ac1e0b77267aac7c6cf39d27c9e50166d02b6dc7",
     "paths": [
       "server/launcher.py",
+      "server/tests/test_jp_banner_sync_connection.py"
+    ],
+    "note": "Targeted function/module refresh, affected call, test and route references remapped, explicit dynamic test references. Full-index baseline unchanged."
+  },
+  "incremental_update_jp_local_pki": {
+    "base_head": "63974eee57a1bbe46d0ae46cf7855d0f7f1a13d2",
+    "paths": [
+      "server/launcher.py",
+      "server/jp_local_tls.py",
       "server/tests/test_jp_banner_sync_connection.py"
     ],
     "note": "Targeted function/module refresh, affected call, test and route references remapped, explicit dynamic test references. Full-index baseline unchanged."
