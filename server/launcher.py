@@ -386,6 +386,127 @@ def open_panel_when_ready(port: int, server: subprocess.Popen) -> None:
         time.sleep(0.5)
 
 
+
+def probe_local_tls(port: int, cert: Path) -> dict:
+    """Verify direct loopback TLS against the configured certificate, no proxy.
+
+    No game request, system trust change or certificate validation downgrade.
+    A harmless GET / may produce 404/405; that still proves HTTPS works.
+    """
+    import ssl
+
+    report = {"tcp": False, "trusted_local_certificate": False, "http_status": None}
+    try:
+        with socket.create_connection((HOST, port), timeout=3) as raw:
+            report["tcp"] = True
+            context = ssl.create_default_context(cafile=str(cert))
+            with context.wrap_socket(raw, server_hostname=HOST) as tls:
+                expected = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
+                if tls.getpeercert(binary_form=True) != expected:
+                    report["error"] = "listener certificate differs from configured certificate"
+                    return report
+                report["trusted_local_certificate"] = True
+                tls.sendall(f"GET / HTTP/1.1\r\nHost: {HOST}:{port}\r\nConnection: close\r\n\r\n".encode("ascii"))
+                line = b""
+                while b"\n" not in line and len(line) < 1024:
+                    part = tls.recv(256)
+                    if not part:
+                        break
+                    line += part
+                status = line.split(b" ", 2)
+                if len(status) > 1 and status[0].startswith(b"HTTP/") and status[1].isdigit():
+                    report["http_status"] = int(status[1])
+    except (OSError, ValueError) as exc:
+        report["error"] = type(exc).__name__ + ": " + str(exc)
+    return report
+
+
+def local_tcp_open(port: int) -> bool:
+    """Read-only loopback connectivity check, without issuing an API request."""
+    try:
+        with socket.create_connection((HOST, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def inspect_redirect_config(path: Path | None, expected: str) -> dict:
+    """Report only whether the existing redirect configuration matches.
+
+    Never write the plugin configuration or expose unrelated values.
+    """
+    if path is None or not path.is_file():
+        return {"found": False}
+    try:
+        values = {}
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() in ("server", "enabled"):
+                values[key.strip()] = value.strip()
+        server = values.get("server", "https://127.0.0.2").rstrip("/")
+        if "://" not in server:
+            server = "https://" + server
+        return {"found": True, "enabled": values.get("enabled", "") in ("1", "true", "yes", "on"),
+                "matches_listener": server == expected, "explicit_server": "server" in values}
+    except (OSError, UnicodeError) as exc:
+        return {"found": True, "error": type(exc).__name__}
+
+
+def windows_proxy_indicators() -> dict:
+    """Read WinINET flags without exposing proxy URLs or changing the registry."""
+    if not WINDOWS:
+        return {"available": False}
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as key:
+            def value(name, default=None):
+                try:
+                    return winreg.QueryValueEx(key, name)[0]
+                except OSError:
+                    return default
+            return {"available": True, "manual_enabled": bool(value("ProxyEnable", 0)),
+                    "pac_configured": bool(value("AutoConfigURL")),
+                    "override_configured": bool(value("ProxyOverride"))}
+    except OSError:
+        return {"available": False}
+
+
+def diagnose_jp_connection(redirect_config: Path | None = None) -> dict:
+    """Read-only comparison data for Fiddler closed and open.
+
+    Python proxy settings are indicators, not proof of Unity's proxy choice.
+    The probe itself uses a direct verified socket and never contacts an
+    official service or modifies the Windows registry.
+    """
+    info = REGIONS["jp"]
+    expected = f"https://{HOST}:{info['port']}"
+    if redirect_config is None:
+        game = find_game(info)
+        candidate = game / "hachimi" / "redirect.cfg" if game else None
+        if candidate and candidate.is_file():
+            redirect_config = candidate
+    proxies = urllib.request.getproxies()
+    arm_port = int(os.environ.get("UMA_JP_ARM_PORT", "8090"))
+    report = {
+        "expected_listener": expected,
+        "direct_https": probe_local_tls(info["port"], SERVER / "certs" / "jp.cert.pem"),
+        "arming_tcp": {"port": arm_port, "open": local_tcp_open(arm_port),
+                       "matches_plugin_default": arm_port == 8090},
+        "proxy_indicators": {
+            "http_or_https_configured": bool(proxies.get("http") or proxies.get("https") or proxies.get("all")),
+            "loopback_bypass": urllib.request.proxy_bypass(HOST),
+            "localhost_bypass": urllib.request.proxy_bypass("localhost"),
+            "typical_fiddler_port_8888_open": local_tcp_open(8888),
+        },
+        "wininet_proxy_indicators": windows_proxy_indicators(),
+        "redirect_config": inspect_redirect_config(redirect_config, expected),
+        "scope": "Direct local TLS, TCP and proxy indicators only; no client or system settings changed.",
+    }
+    return report
+
+
 def start(region: str, info: dict, key: Path, cert: Path, reload: bool, admin: bool) -> None:
     import threading
     os.environ["UMA_REGION"] = region
@@ -419,6 +540,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Set up and start the UmaPS server.")
     ap.add_argument("--region", choices=REGIONS, required=True)
     ap.add_argument("--sync-jp-banner-art", action="store_true", help="opt-in JP panel artwork refresh (community source)")
+    ap.add_argument("--diagnose-jp-connection", action="store_true",
+                    help="read-only JP connection report while the server is running; does not launch")
+    ap.add_argument("--redirect-config", type=Path, help="optional Hachimi redirect.cfg for the connection report")
     ap.add_argument("--no-admin", action="store_true", help="don't start the admin panel")
     ap.add_argument("--reset-venv", action="store_true", help="recreate server/.venv from scratch")
     ap.add_argument("--reload", action="store_true", help="dev only: restart on code edits")
@@ -435,6 +559,11 @@ def main() -> None:
     if args.game_dir:
         os.environ["UMA_GAME_DIR"] = str(Path(args.game_dir).expanduser().resolve())
     info = REGIONS[args.region]
+    if args.diagnose_jp_connection:
+        if args.region != "jp":
+            ap.error("--diagnose-jp-connection requires --region jp")
+        print(json.dumps(diagnose_jp_connection(args.redirect_config), indent=2))
+        return
 
     if not in_venv():
         ensure_venv(args.reset_venv)

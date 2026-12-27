@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Conservative GameTora Global gacha banner artwork importer for UmamusumePS.
+"""Conservative regional GameTora gacha banner artwork importer for UmamusumePS.
 
 Uses GameTora's public, versioned JSON data to discover real Global banner IDs,
 then downloads the confirmed artwork path:
   /images/umamusume/en/gacha/img_bnr_gacha_<banner_id>.png
 
-Manual only; no server-startup hooks, HTML crawling, or background requests.
+Explicit opt-in only; bounded, cached, no HTML crawling or background requests.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE_ROOT = ROOT / "admin_panel" / "cache" / "gacha_sources"
@@ -29,6 +29,7 @@ MANIFEST = CACHE_ROOT / "banner_art_manifest.json"
 SOURCE_MANIFEST_URL = "https://gametora.com/data/manifests/umamusume.json"
 DATA_BASE = "https://gametora.com/data/umamusume/"
 IMAGE_BASE = "https://gametora.com/images/umamusume/en/gacha/img_bnr_gacha_"
+JP_IMAGE_BASE = "https://gametora.com/images/umamusume/gacha/img_bnr_gacha_"
 USER_AGENT = "UmamusumePS-local-banner-art-importer/2.0 (manual, cached, low-rate)"
 SOURCE_TTL = 30 * 24 * 3600
 MAX_JSON = 40 * 1024 * 1024
@@ -64,10 +65,24 @@ def write_json(path: Path, value) -> None:
     tmp.replace(path)
 
 
+class JPRedirectPolicy(HTTPRedirectHandler):
+    """Keep JP preview requests on the verified HTTPS origin."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlparse(newurl)
+        if (parsed.scheme != "https" or parsed.hostname != "gametora.com"
+                or parsed.port not in (None, 443) or parsed.username or parsed.password):
+            raise RuntimeError("unexpected redirect from JP preview source")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def request_bytes(url: str, accept: str, cap: int) -> tuple[bytes, str]:
     req = Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
     try:
-        with urlopen(req, timeout=30) as response:
+        # Do not change the established Global importer transport.
+        opener = (build_opener(JPRedirectPolicy()).open
+                  if url.startswith(JP_IMAGE_BASE) or url == "https://gametora.com/robots.txt"
+                  else urlopen)
+        with opener(req, timeout=30) as response:
             content_type = response.headers.get("Content-Type", "")
             data = response.read(cap + 1)
             if len(data) > cap:
@@ -355,12 +370,146 @@ def import_jp_local(master: Path, source: Path, dry_run: bool = False) -> int:
     return 2 if invalid or not (imported or cached) else 0
 
 
+
+def jp_remote_candidates(master: Path) -> list[dict]:
+    """Use only the verified master association: image ID = gacha ID + 100000.
+
+    GameTora's JP path uses the gacha ID, not the asset ID. Unknown
+    associations are intentionally omitted rather than trying arbitrary URLs.
+    """
+    rows = jp_master_rows(master)
+    return [dict(row, source_url=f"{JP_IMAGE_BASE}{row['id']:05d}.png")
+            for row in rows if row["id"] > 0 and row["id"] + 100000 in row["image_ids"]]
+
+
+def jp_robots_policy():
+    """Fetch the current public robots policy before an opt-in network batch."""
+    from urllib.robotparser import RobotFileParser
+
+    data, content_type = request_bytes("https://gametora.com/robots.txt", "text/plain", 256 * 1024)
+    if "text/plain" not in content_type.lower():
+        raise RuntimeError("GameTora robots.txt did not return text/plain")
+    policy = RobotFileParser()
+    policy.parse(data.decode("utf-8-sig").splitlines())
+    return policy
+
+
+def valid_banner_png(data: bytes):
+    """Return dimensions only for a complete, banner-shaped PNG."""
+    dims = png_dimensions(data)
+    if (not intact_png(data) or not dims or dims[0] < 160 or dims[1] < 50
+            or dims[0] / dims[1] < 1.5 or dims[0] * dims[1] > 16_000_000):
+        return None
+    return dims
+
+
+def import_jp_remote(master: Path, limit: int, delay: float, dry_run: bool = False,
+                     start_id=None, end_id=None, refresh=False) -> int:
+    """Incrementally fill the JP panel cache from the verified public path.
+
+    Limits count actual image requests. Cache 404 only; stop on permission,
+    rate limit, network or format errors. Never delete a previous PNG or
+    touch Global. Dry-run is all-local and writes nothing.
+    """
+    rows = jp_remote_candidates(master)
+    rows = [r for r in rows if (start_id is None or r["id"] >= start_id)
+            and (end_id is None or r["id"] <= end_id)]
+    rows.sort(key=lambda r: (-int(r["start"]), -r["id"]))
+    art_root = ART_ROOT / "jp"
+    manifest = CACHE_ROOT / "jp" / "banner_art_manifest.json"
+    previous = read_json(manifest, {}) or {}
+    if not isinstance(previous, dict):
+        previous = {}
+    entries = previous.get("banners", {})
+    if not isinstance(entries, dict):
+        entries = {}
+    pending = []
+    cached = missed = downloaded = attempted = not_found = 0
+    for row in rows:
+        gid = row["id"]
+        target = art_root / f"{gid}.png"
+        if target.is_file() and target.stat().st_size <= MAX_IMAGE and valid_banner_png(target.read_bytes()):
+            cached += 1
+            continue
+        miss = read_json(art_root / f"{gid}.miss.json", {}) or {}
+        # Old JP misses used the wrong graphic IDs, so exact URL equality is
+        # required to reuse a negative entry.
+        if (not refresh and isinstance(miss, dict) and miss.get("source_url") == row["source_url"]
+                and miss.get("status") == 404 and isinstance(miss.get("checked_at"), (int, float))
+                and 0 <= time.time() - miss["checked_at"] < SOURCE_TTL):
+            missed += 1
+            continue
+        pending.append(row)
+    print(f"[JP ART] candidates={len(rows)} cached={cached} negative_cache={missed} pending={len(pending)}")
+    if dry_run:
+        for row in pending[:limit]:
+            print(f"[DRY] {row['id']} -> {row['source_url']}")
+        return 0
+    if not pending:
+        return 0 if cached or missed else 2
+    print("[JP ART] Explicit request for publicly accessible previews; use only with permission.")
+    try:
+        policy = jp_robots_policy()
+    except (RuntimeError, FileNotFoundError, UnicodeError) as exc:
+        print(f"[STOP] JP robots policy: {exc}; existing cache retained.")
+        return 2
+    crawl_delay = policy.crawl_delay(USER_AGENT)
+    request_rate = policy.request_rate(USER_AGENT)
+    delay = max(delay, crawl_delay or 0,
+                request_rate.seconds / request_rate.requests if request_rate and request_rate.requests else 0)
+    last_request = time.monotonic()
+    stopped = False
+    for row in pending:
+        if attempted >= limit:
+            break
+        gid, url = row["id"], row["source_url"]
+        if not policy.can_fetch(USER_AGENT, url):
+            print("[STOP] JP artwork disallowed by robots.txt; no request made.")
+            stopped = True
+            break
+        time.sleep(max(0, delay - (time.monotonic() - last_request)))
+        attempted += 1
+        try:
+            data, kind = request_bytes(url, "image/png", MAX_IMAGE)
+            dims = valid_banner_png(data) if "image/png" in kind.lower() else None
+            if not dims:
+                raise RuntimeError("invalid or unexpected PNG")
+        except FileNotFoundError:
+            write_json(art_root / f"{gid}.miss.json",
+                       {"source_url": url, "checked_at": time.time(), "status": 404})
+            not_found += 1
+            print(f"[MISS] JP {gid}: HTTP 404 (cached)")
+            last_request = time.monotonic()
+            continue
+        except RuntimeError as exc:
+            print(f"[STOP] JP {gid}: {exc}; existing cache retained.")
+            stopped = True
+            break
+        last_request = time.monotonic()
+        art_root.mkdir(parents=True, exist_ok=True)
+        target = art_root / f"{gid}.png"
+        temp = target.with_suffix(".png.tmp")
+        temp.write_bytes(data)
+        temp.replace(target)
+        entries[str(gid)] = {**entries.get(str(gid), {}), **row,
+                             "local_file": target.name, "source": "GameTora JP",
+                             "source_image_id": gid + 100000,
+                             "sha256": hashlib.sha256(data).hexdigest(),
+                             "width": dims[0], "height": dims[1], "imported_at": utc_now()}
+        previous["banners"] = entries
+        previous["updated_at"] = utc_now()
+        write_json(manifest, previous)
+        downloaded += 1
+        print(f"[OK] JP {gid}: {dims[0]}x{dims[1]} ({len(data):,} bytes)")
+    print(f"[JP ART] attempted={attempted} downloaded={downloaded} not_found={not_found} remaining={len(pending)-attempted} cached={cached}")
+    return 2 if stopped else 0
+
 def main() -> int:
     global CACHE_ROOT, ART_ROOT, MANIFEST, IMAGE_BASE
-    ap = argparse.ArgumentParser(description="Importa ilustraciones de banners Global desde los IDs reales de GameTora.")
+    ap = argparse.ArgumentParser(description="Importa previsualizaciones regionales de banners desde GameTora.")
     ap.add_argument("--region", choices=("global", "jp"), default="global")
     ap.add_argument("--master", type=Path, help="ruta a master.mdb JP (solo lectura)")
-    ap.add_argument("--jp-art-dir", type=Path, help="directory of authorized PNG files named by JP gacha ID")
+    ap.add_argument("--jp-art-dir", type=Path, help="local-only import of authorized PNG files named by JP gacha ID")
     ap.add_argument("--dry-run", action="store_true", help="descubre IDs y muestra URLs; no descarga imágenes")
     ap.add_argument("--auto", action="store_true", help="modo de sincronización automática desde el actualizador del servidor")
     ap.add_argument("--limit", type=int, default=10, help="máximo de intentos de imagen por ejecución (1-20)")
@@ -377,9 +526,14 @@ def main() -> int:
     if args.region == "jp":
         if args.master is None or not args.master.is_file():
             ap.error("--region jp requiere --master con el master.mdb JP")
-        source = args.jp_art_dir or CACHE_ROOT / "jp" / "artwork"
         try:
-            return import_jp_local(args.master, source, args.dry_run)
+            if args.jp_art_dir is not None:
+                return import_jp_local(args.master, args.jp_art_dir, args.dry_run)
+            source = CACHE_ROOT / "jp" / "artwork"
+            if source.is_dir() and not args.dry_run:
+                import_jp_local(args.master, source)
+            return import_jp_remote(args.master, args.limit, args.delay, args.dry_run,
+                                    args.start_id, args.end_id, args.refresh_sources)
         except (sqlite3.Error, OSError, ValueError) as exc:
             print(f"[STOP] JP artwork: {exc}; caches retained.")
             return 2

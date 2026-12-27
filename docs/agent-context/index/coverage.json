@@ -1,19 +1,19 @@
 {
   "source_ref": "68d7aa50d2a7b07d9e2b32af3c0d6fd459dbd761",
-  "python_files": 359,
-  "python_functions": 6620,
+  "python_files": 360,
+  "python_functions": 6649,
   "functions_by_kind": {
     "admin": 288,
-    "tool": 327,
+    "tool": 338,
     "runtime": 5557,
-    "test": 448
+    "test": 466
   },
   "auxiliary_files": 68,
   "auxiliary_candidates": 1323,
   "route_entries": 699,
   "direct_test_reference_targets": 340,
   "errors": [],
-  "input_files": 427,
+  "input_files": 428,
   "method": "Python AST; Rust/JS lexical candidates only; no runtime validation",
   "incremental_update": {
     "paths": [
@@ -79,5 +79,14 @@
       "tools/import_gacha_banner_art.py"
     ],
     "note": "Targeted function/module refresh, remapped reverse and route references; full-index baseline unchanged. Unrelated function fichas were not rebuilt."
+  },
+  "incremental_update_jp_banner_sync_connection": {
+    "base_head": "42569ae908170b6f928cd47f8c79d46696a6b3ea",
+    "paths": [
+      "server/launcher.py",
+      "tools/import_gacha_banner_art.py",
+      "server/tests/test_jp_banner_sync_connection.py"
+    ],
+    "note": "Targeted function/module refresh; remapped affected call, test and route references; full-index baseline unchanged."
   }
 }

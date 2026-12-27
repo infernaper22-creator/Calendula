@@ -176,8 +176,18 @@ numeric values are clamped on the backend, and the single-card editor
 only offers valid levels. The date filter now handles numeric text and ISO dates explicitly instead
 of comparing incompatible SQLite storage classes. Older per-group target
 level rows are supported. Unknown maxima allow keeping the current value
-or choosing Lv1; unknown groups are never repaired. The live master is
-not shipped in the repo: inspect the local schema without reading saves:
+or choosing Lv1; unknown groups are never repaired.
+
+**Real master verification (repository HEAD `42569ae`, 2026-12-27):**
+`masterJP.mdb` has 643 non-internal tables and 278 card rows (276 with
+positive rarity). Of 2,837 JP talent-upgrade rows, 2,760 use an empty TEXT
+value in the INTEGER-declared `start_date` column; 77 use integers.
+The original SQL date predicate returned only seven card IDs. The current
+Python implementation correctly returns 276 caps (269 at Lv5, seven at
+Lv7) at the audit date, including 107501, 114901 and 114401 at Lv5. The two
+unmatched rows have zero rarity/group and are not in the trainee catalogue.
+The installed master remains authoritative at runtime. Inspect its actual
+schema without reading saves:
 
 ```powershell
 cd server
@@ -201,23 +211,45 @@ English translations](https://github.com/UmaTL/hachimi-tl-en) and
 [GameTora](https://gametora.com/umamusume).
 
 JP artwork has a separate cache at `admin_panel/cache/icons/banner/jp/`.
-The earlier speculative GameTora JP URL was not confirmed, and routing JP
-only to its new cache made old previews disappear. The panel first tries
-the JP cache, then explicitly labels legacy same-ID previews as region
-unverified; if both fail it reports no cached artwork. Legacy files
-remain where they are. No Global cache is overwritten.
+The panel prioritizes JP PNGs and labels legacy same-ID previews as region
+unverified. Legacy and Global files remain untouched.
 
-Supply PNGs you have permission to use, named by JP gacha ID, in
-`admin_panel/cache/gacha_sources/jp/artwork/` (or use `--jp-art-dir`).
-`--sync-jp-banner-art` imports this source, validates PNG chunks, preserves
-existing artwork on failure and reports counts. A missing source is not
-a successful download. The association in master banner_data is not
-evidence of a particular remote URL. A working automatic JP remote
-artwork source has **not** been established; the panel remains offline.
+**Verified JP source (2026-12-27):** the repository master has 724 gacha
+rows; 579 have a type-1 banner association, all with
+`banner_image_id = gacha_data.id + 100000`. GameTora uses the gacha ID
+rather than the graphic ID in its public JP URL. For example, 30487 links
+to graphic 130487 but the public URL
+`https://gametora.com/images/umamusume/gacha/img_bnr_gacha_30487.png`
+returned HTTP 200, image/png, 46,485 bytes, and a valid 512×188 PNG.
+HEAD requests for 30486 and 50255 also returned HTTP 200 image/png.
+The site's robots.txt allowed the image path at verification; public
+access does not grant copyright permission. Use only previews you are
+authorized to use, and respect the current site policy.
+
+The explicit refresh now imports any supplied local artwork first and
+downloads missing JP previews incrementally (10 requests per launcher
+invocation, minimum 3-second spacing, no background fetches). It checks
+robots.txt before each network batch, refuses unexpected redirects, caches
+404s for 30 days by exact source URL, stops on 403/429 or network/format
+errors, validates PNG chunks and dimensions, and replaces files atomically.
+Existing valid images are never re-downloaded. Only the 579 verified
+master associations are candidates in this snapshot; unassociated offers
+are not guessed. The following command is opt-in:
 
 ```powershell
 .\start-jp.ps1 --sync-jp-banner-art
 ```
+
+To fill the cache without restarting the server (use the actual installed
+JP master path), or inspect candidates without network access:
+
+```powershell
+.\server\.venv\Scripts\python.exe tools/import_gacha_banner_art.py --region jp --master "D:\Steam\steamapps\common\UmamusumePrettyDerby_Jpn\UmamusumePrettyDerby_Jpn_Data\Persistent\master\master.mdb" --limit 20
+.\server\.venv\Scripts\python.exe tools/import_gacha_banner_art.py --region jp --master masterJP.mdb --dry-run
+```
+
+For offline-only import, pass `--jp-art-dir` pointing to authorized PNGs
+named by gacha ID. No artwork is committed to the repository.
 
 The JP server now considers direct pools and `gacha_odds_id` references in
 the catalogue, uses the same indirect pool when resolving a banner, and
@@ -231,6 +263,35 @@ loader. Check `JP Scout wire: selected=... sent=...` after reopening Scout.
 If the wire IDs match but the displayed IDs differ, client rendering remains
 unverified; no client or installed master is modified.
 
-Regression evidence: 24 targeted offline tests with synthetic SQLite and
-existing JP fixture/shape tests; no actual JP master, live image source,
-or real client was available to validate end-to-end.
+## JP direct HTTPS diagnosis (Fiddler Classic)
+
+The launcher listens on `https://127.0.0.1:8444` and the existing JP
+side channel normally uses local port 8090. The plugin's legacy default
+URL is different (`https://127.0.0.2`, port 443); its actual configured
+URL is not visible from the repository. While the JP server is running,
+run this from a second PowerShell window:
+
+```powershell
+.\start-jp.ps1 --diagnose-jp-connection
+```
+
+Run it once with Fiddler closed and once with Fiddler open. If the
+Hachimi configuration is elsewhere, pass its actual path using
+`--redirect-config "C:\path\to\redirect.cfg"`.
+The command does not start another server. It checks TCP, verifies the
+direct TLS peer against `server/certs/jp.cert.pem` (including hostname and
+certificate identity), sends a harmless GET /, checks port 8090 and reports
+proxy flags and whether the saved redirect address matches the listener.
+It does not read account credentials, modify proxy settings or trust stores,
+disable TLS verification, send an official API request, or edit the plugin.
+
+If direct TLS succeeds with Fiddler closed (HTTP 404 or 405 is fine), the
+local server listener and its certificate are functioning; that does not
+prove Unity is using the same route. Compare the proxy indicators and
+redirect config, then check the server log for arriving client requests.
+If direct TLS fails, the reported TCP/certificate error narrows the cause.
+A definitive Windows/client-side cause has not been demonstrated remotely.
+
+Regression evidence: 32 focused JP tests, including the actual repository
+master, synthetic PNG/HTTP branches and local verified TLS with a temporary
+certificate. GameTora sample verified in memory; no game client was run.

@@ -5,7 +5,7 @@
 {"callers":["admin_panel/ops/jp_labels.py:44","admin_panel/ops/jp_labels.py:55"],"target":"admin_panel/ops/jp_labels.py:44"}
 {"callers":["admin_panel/ops/jp_labels.py:84"],"target":"admin_panel/ops/jp_labels.py:55"}
 {"callers":["admin_panel/ops/common.py:75","server/tests/test_jp_panel_metadata.py:226"],"target":"admin_panel/ops/jp_labels.py:84"}
-{"callers":["admin_panel/ops/catalog.py:108","admin_panel/ops/umas.py:116","admin_panel/ops/umas.py:184","server/app/card_potential.py:98","server/tests/test_jp_panel_metadata.py:103","server/tests/test_jp_panel_metadata.py:123","server/tests/test_jp_panel_metadata.py:50"],"target":"server/app/card_potential.py:37"}
+{"callers":["admin_panel/ops/catalog.py:108","admin_panel/ops/umas.py:116","admin_panel/ops/umas.py:184","server/app/card_potential.py:98","server/tests/test_jp_banner_sync_connection.py:153","server/tests/test_jp_panel_metadata.py:103","server/tests/test_jp_panel_metadata.py:123","server/tests/test_jp_panel_metadata.py:50"],"target":"server/app/card_potential.py:37"}
 {"callers":["admin_panel/ops/umas.py:116","admin_panel/ops/umas.py:184","server/app/card_metadata.py:154","server/tests/test_jp_panel_metadata.py:103","server/tests/test_jp_panel_metadata.py:50"],"target":"server/app/card_potential.py:98"}
 {"callers":["server/app/jp/features/misc.py:172"],"target":"server/app/handlers/gacha.py:295"}
 {"callers":["admin_panel/ops/gacha.py:44","server/app/handlers/gacha.py:615"],"target":"server/app/handlers/gacha.py:600"}
@@ -16,4 +16,4 @@
 {"callers":["server/app/handlers/cards.py:130","server/app/handlers/cards.py:564","server/app/handlers/cards.py:631","server/app/handlers/cards.py:754","server/app/jp/features/misc.py:220"],"target":"server/app/handlers/shop.py:295"}
 {"callers":["server/app/jp/features/misc.py:86"],"target":"server/app/handlers/shop.py:506"}
 {"callers":["server/app/handlers/cards.py:252","server/app/handlers/cards.py:330","server/app/handlers/cards.py:466","server/app/handlers/cards.py:527","server/app/handlers/cards.py:843","server/app/jp/features/misc.py:220"],"target":"server/app/handlers/shop.py:99"}
-{"callers":["tools/import_gacha_banner_art.py:358"],"target":"tools/import_gacha_banner_art.py:258"}
+{"callers":["tools/import_gacha_banner_art.py:374"],"target":"tools/import_gacha_banner_art.py:273"}

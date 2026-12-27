@@ -1,0 +1,220 @@
+"""JP banner import and local connection regressions; no external requests."""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import os
+from pathlib import Path
+import sqlite3
+import ssl
+import struct
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
+from urllib.robotparser import RobotFileParser
+import zlib
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def synthetic_png():
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 188, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\0" * ((512 * 3 + 1) * 188)))
+            + chunk(b"IEND", b""))
+
+
+def robots(allow=True):
+    policy = RobotFileParser()
+    policy.parse(["User-agent: *", "Disallow: " + ("" if allow else "/images/")])
+    return policy
+
+
+class JPRemoteBannerTests(unittest.TestCase):
+    def setUp(self):
+        self.tool = load_module("banner_importer", ROOT / "tools/import_gacha_banner_art.py")
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.db = self.root / "master.mdb"
+        with sqlite3.connect(self.db) as db:
+            db.executescript("""
+                CREATE TABLE gacha_data(id INTEGER, start_date INTEGER, end_date INTEGER);
+                INSERT INTO gacha_data VALUES (30487, 30, 40), (30486, 20, 40),
+                    (30485, 10, 40), (30484, 5, 40);
+                CREATE TABLE banner_data(transition INTEGER, type INTEGER,
+                    banner_image_id INTEGER, banner_id INTEGER, priority INTEGER);
+                INSERT INTO banner_data VALUES (30487, 1, 130487, 130487, 10),
+                    (30486, 1, 130486, 130486, 10), (30485, 1, 12345, 12345, 10);
+            """)
+        self.art = self.root / "art"
+        self.art.mkdir()
+        (self.art / "jp").mkdir()
+        for name, value in (("ART_ROOT", self.art), ("CACHE_ROOT", self.root / "meta")):
+            p = patch.object(self.tool, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_candidate_mapping_and_dry_run(self):
+        rows = self.tool.jp_remote_candidates(self.db)
+        self.assertEqual([row["id"] for row in rows], [30486, 30487])
+        self.assertTrue(rows[-1]["source_url"].endswith("/gacha/img_bnr_gacha_30487.png"))
+        with patch.object(self.tool, "request_bytes") as request:
+            self.assertEqual(self.tool.import_jp_remote(self.db, 1, 3, True), 0)
+            request.assert_not_called()
+        self.assertFalse((self.root / "meta").exists())
+
+    def test_incremental_download_keeps_global_and_local_cache(self):
+        legacy = self.art / "30487.png"
+        legacy.write_bytes(b"global")
+        image = synthetic_png()
+        with patch.object(self.tool, "jp_robots_policy", return_value=robots()), \
+                patch.object(self.tool.time, "sleep"), \
+                patch.object(self.tool, "request_bytes", return_value=(image, "image/png")) as request:
+            self.assertEqual(self.tool.import_jp_remote(self.db, 1, 3), 0)
+            request.assert_called_once_with(self.tool.JP_IMAGE_BASE + "30487.png", "image/png", self.tool.MAX_IMAGE)
+            self.assertEqual((self.art / "jp/30487.png").read_bytes(), image)
+            manifest = self.tool.read_json(self.root / "meta/jp/banner_art_manifest.json")
+            self.assertEqual(manifest["banners"]["30487"]["source_image_id"], 130487)
+            request.reset_mock()
+            self.assertEqual(self.tool.import_jp_remote(self.db, 1, 3), 0)
+            request.assert_called_once_with(self.tool.JP_IMAGE_BASE + "30486.png", "image/png", self.tool.MAX_IMAGE)
+            request.reset_mock()
+            self.assertEqual(self.tool.import_jp_remote(self.db, 1, 3), 0)
+            request.assert_not_called()
+        self.assertEqual(legacy.read_bytes(), b"global")
+
+    def test_404_is_cached_and_invalid_response_preserves_previous(self):
+        target = self.art / "jp/30487.png"
+        target.write_bytes(b"previous")
+        with patch.object(self.tool, "jp_robots_policy", return_value=robots()), \
+                patch.object(self.tool.time, "sleep"), \
+                patch.object(self.tool, "request_bytes", side_effect=FileNotFoundError) as request:
+            self.assertEqual(self.tool.import_jp_remote(self.db, 1, 3), 0)
+            request.assert_called_once()
+            self.assertEqual(target.read_bytes(), b"previous")
+        with patch.object(self.tool, "jp_robots_policy", return_value=robots()), \
+                patch.object(self.tool.time, "sleep"), \
+                patch.object(self.tool, "request_bytes", return_value=(b"html", "text/html")) as request:
+            self.assertEqual(self.tool.import_jp_remote(self.db, 2, 3), 2)
+            request.assert_called_once_with(self.tool.JP_IMAGE_BASE + "30486.png", "image/png", self.tool.MAX_IMAGE)
+            self.assertEqual(target.read_bytes(), b"previous")
+
+    def test_global_transport_unchanged(self):
+        class Response:
+            headers = {"Content-Type": "image/png"}
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                pass
+            def read(self, _):
+                return synthetic_png()
+        with patch.object(self.tool, "urlopen", return_value=Response()) as original, \
+                patch.object(self.tool, "build_opener") as jp:
+            data = self.tool.fetch_banner_png(30487)
+            self.assertEqual(self.tool.png_dimensions(data), (512, 188))
+            self.assertEqual(original.call_args.args[0].full_url, self.tool.IMAGE_BASE + "30487.png")
+            jp.assert_not_called()
+
+    def test_untrusted_redirect_is_refused(self):
+        handler = self.tool.JPRedirectPolicy()
+        from urllib.request import Request
+        req = Request(self.tool.JP_IMAGE_BASE + "30487.png")
+        for url in ("http://gametora.com/image.png", "https://example.com/image.png"):
+            with self.assertRaises(RuntimeError):
+                handler.redirect_request(req, None, 302, "redirect", {}, url)
+
+    def test_permission_and_rate_limit_stop(self):
+        with patch.object(self.tool, "jp_robots_policy", return_value=robots(False)), \
+                patch.object(self.tool, "request_bytes") as request:
+            self.assertEqual(self.tool.import_jp_remote(self.db, 10, 3), 2)
+            request.assert_not_called()
+        with patch.object(self.tool, "jp_robots_policy", return_value=robots()), \
+                patch.object(self.tool.time, "sleep"), \
+                patch.object(self.tool, "request_bytes", side_effect=RuntimeError("HTTP 429")) as request:
+            self.assertEqual(self.tool.import_jp_remote(self.db, 10, 3), 2)
+            request.assert_called_once()
+        self.assertEqual(list((self.art / "jp").iterdir()), [])
+
+
+class JPRealMasterTests(unittest.TestCase):
+    @unittest.skipUnless((ROOT / "masterJP.mdb").is_file(), "JP master not in checkout")
+    def test_real_master_associations_and_potential(self):
+        from app import card_potential, master_data, region
+        tool = load_module("banner_importer", ROOT / "tools/import_gacha_banner_art.py")
+        master = ROOT / "masterJP.mdb"
+        rows = {r["id"]: r for r in tool.jp_remote_candidates(master)}
+        self.assertIn(130487, rows[30487]["image_ids"])
+        self.assertEqual(rows[30487]["source_url"], tool.JP_IMAGE_BASE + "30487.png")
+        with contextlib.closing(sqlite3.connect(master.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            with region.use_region("jp"), \
+                    patch.object(master_data, "query", side_effect=lambda q, p=(): db.execute(q, p).fetchall()), \
+                    patch.object(master_data, "has_table", side_effect=lambda t: bool(db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())):
+                caps = card_potential.limits(now=1798329600)
+                for cid in (107501, 114901, 114401):
+                    self.assertEqual(caps[cid], 5)
+                self.assertEqual(caps[100101], 7)
+                trainees = {r[0] for r in db.execute("SELECT id FROM card_data WHERE default_rarity>0")}
+                self.assertTrue(trainees <= set(caps))
+                self.assertGreater(db.execute("SELECT COUNT(*) FROM card_talent_level_upgrade_item WHERE start_date=''").fetchone()[0], 0)
+                with region.use_region("global"):
+                    self.assertIsNone(card_potential.limits())
+
+
+class JPConnectionTests(unittest.TestCase):
+    def test_redirect_read_only_and_direct_tls(self):
+        launcher = load_module("jp_launcher", ROOT / "server/launcher.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "redirect.cfg"
+            cfg.write_text("enabled=1\nserver=https://127.0.0.2\n", encoding="utf-8")
+            original = cfg.read_bytes()
+            self.assertFalse(launcher.inspect_redirect_config(cfg, "https://127.0.0.1:8444")["matches_listener"])
+            self.assertEqual(cfg.read_bytes(), original)
+            cfg.write_text("enabled=1\nserver=https://127.0.0.1:8444\n", encoding="utf-8")
+            self.assertTrue(launcher.inspect_redirect_config(cfg, "https://127.0.0.1:8444")["matches_listener"])
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(405)
+                    self.end_headers()
+
+                def log_message(self, *_):
+                    pass
+
+            with patch.object(launcher, "SERVER", root), patch.object(launcher, "ROOT", root):
+                key, cert = launcher.ensure_cert("jp")
+                _, wrong_cert = launcher.ensure_cert("wrong")
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                server.socket = context.wrap_socket(server.socket, server_side=True)
+                worker = threading.Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    with patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:1"}):
+                        result = launcher.probe_local_tls(server.server_port, cert)
+                    self.assertTrue(result["trusted_local_certificate"], result)
+                    self.assertEqual(result["http_status"], 405)
+                    bad = launcher.probe_local_tls(server.server_port, wrong_cert)
+                    self.assertFalse(bad["trusted_local_certificate"], bad)
+                finally:
+                    server.shutdown()
+                    worker.join()
+
+
+if __name__ == "__main__":
+    unittest.main()

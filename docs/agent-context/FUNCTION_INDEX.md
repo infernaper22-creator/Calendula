@@ -12,6 +12,8 @@
 
 **Regresiones panel JP (base `92335bd`):** fichas de límites regionales y diagnóstico, panel de cartas/banners, importador local, selector Scout y límite de respuesta final, launcher y pruebas actualizadas; referencias inversas y rutas remapeadas. 24 pruebas focalizadas sobre SQLite sintético y pruebas JP anteriores. No se verificó el master local real, el cliente ni una fuente remota JP de imágenes. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#jp-panel-per-card-potential-english-labels-and-banner-selection).
 
+**Banners JP y diagnóstico de conexión (base `42569ae`):** se actualizan fichas del importador regional, launcher y pruebas, con remapeo de llamadas y referencias afectadas. Master JP versionado verificado en modo de solo lectura (276 límites válidos y 579 asociaciones de imagen); URL de GameTora confirmada con PNG de ejemplo. 32 pruebas focalizadas superadas, incluido HTTPS local con certificado temporal y aislamiento Global. La causa de la dependencia de Fiddler en el cliente sigue sin confirmarse; el diagnóstico es de solo lectura. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#jp-direct-https-diagnosis-fiddler-classic).
+
 ## Uso mínimo (agentes y desarrolladores)
 
 1. Leer [README.md](README.md) y [coverage.json](index/coverage.json); comprobar si los blobs fuente cambiaron desde el commit base. Un commit solo documental no invalida el índice.
