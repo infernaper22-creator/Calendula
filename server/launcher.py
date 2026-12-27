@@ -387,18 +387,34 @@ def open_panel_when_ready(port: int, server: subprocess.Popen) -> None:
 
 
 
-def probe_local_tls(port: int, cert: Path, *, http_timeout: float = 10.0) -> dict:
+def listener_leaf_der(cert: Path) -> bytes:
+    """Read the first public certificate in a PEM chain, never a private key."""
+    import ssl
+
+    text = cert.read_text(encoding="ascii")
+    begin = "-----BEGIN CERTIFICATE-----"
+    end = "-----END CERTIFICATE-----"
+    start = text.index(begin)
+    stop = text.index(end, start) + len(end)
+    return ssl.PEM_cert_to_DER_cert(text[start:stop])
+
+
+def probe_local_tls(port: int, cert: Path, *, http_timeout: float = 10.0,
+                    default_trust: bool = False) -> dict:
     """Verify direct loopback TLS and a harmless HTTP response in separate stages.
 
     TCP/TLS keep their short timeout; HTTP has its own bounded deadline.
-    No game request, system trust change or certificate validation downgrade.
+    By default the configured PEM is an explicit trust input; default_trust
+    instead checks the normal Python/platform trust context. Both verify
+    hostname and exact listener leaf. No system trust changes or downgrade.
     A harmless GET / may produce 404/405; that still proves HTTPS works.
     """
     import ssl
     import time
 
     report = {"tcp": False, "trusted_local_certificate": False, "http_status": None,
-              "stage": "tcp", "elapsed_ms": {}, "http_timeout_seconds": http_timeout}
+              "stage": "tcp", "elapsed_ms": {}, "http_timeout_seconds": http_timeout,
+              "trust_source": "python_default_context" if default_trust else "configured_pem"}
     started = time.monotonic()
     stage_started = started
 
@@ -413,9 +429,9 @@ def probe_local_tls(port: int, cert: Path, *, http_timeout: float = 10.0) -> dic
         with socket.create_connection((HOST, port), timeout=3) as raw:
             report["tcp"] = True
             next_stage("tls")
-            context = ssl.create_default_context(cafile=str(cert))
+            context = ssl.create_default_context() if default_trust else ssl.create_default_context(cafile=str(cert))
             with context.wrap_socket(raw, server_hostname=HOST) as tls:
-                expected = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
+                expected = listener_leaf_der(cert)
                 if tls.getpeercert(binary_form=True) != expected:
                     report["error"] = "listener certificate differs from configured certificate"
                     return report
@@ -441,6 +457,10 @@ def probe_local_tls(port: int, cert: Path, *, http_timeout: float = 10.0) -> dic
                     next_stage("complete")
                 else:
                     report["error"] = "no complete HTTP status line"
+    except ssl.SSLCertVerificationError as exc:
+        report["error"] = type(exc).__name__
+        report["verify_code"] = exc.verify_code
+        report["verify_message"] = exc.verify_message
     except (OSError, ValueError) as exc:
         report["error"] = type(exc).__name__ + ": " + str(exc)
     finally:
@@ -449,6 +469,71 @@ def probe_local_tls(port: int, cert: Path, *, http_timeout: float = 10.0) -> dic
             report["elapsed_ms"][report["stage"]] = round((now - stage_started) * 1000)
         report["total_ms"] = round((now - started) * 1000)
     return report
+
+
+def probe_windows_tls(port: int, cert: Path) -> dict:
+    """Attempt a normal Windows/.NET TLS handshake to the loopback listener.
+
+    No custom validation callback or CA file is supplied to SslStream. Compare
+    the authenticated leaf to our public PEM after normal system verification.
+    Never change trust, proxy, client settings or send HTTP/game requests.
+    """
+    if not WINDOWS:
+        return {"available": False, "reason": "not_windows"}
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    if not powershell.is_file():
+        return {"available": False, "reason": "windows_powershell_not_found"}
+    report = {"available": True, "backend": "Windows/.NET SslStream",
+              "trusted_local_certificate": False}
+    try:
+        expected = hashlib.sha256(listener_leaf_der(cert)).hexdigest().upper()
+    except (OSError, ValueError) as exc:
+        return {**report, "stage": "certificate_file", "error": type(exc).__name__}
+    # Fixed local endpoint and integer port only; no user-supplied shell text.
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$tcp = $null
+$tls = $null
+$sha = $null
+$stage = 'tcp'
+try {
+    $tcp = [Net.Sockets.TcpClient]::new()
+    $tcp.Connect('127.0.0.1', PORT_NUMBER)
+    $stage = 'tls'
+    $tls = [Net.Security.SslStream]::new($tcp.GetStream(), $false)
+    $tls.AuthenticateAsClient('127.0.0.1')
+    if (-not ($tls.IsAuthenticated -and $tls.IsEncrypted -and $tls.IsSigned)) {
+        throw 'TLS authentication is incomplete'
+    }
+    $stage = 'identity'
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hash = [BitConverter]::ToString($sha.ComputeHash($tls.RemoteCertificate.GetRawCertData())).Replace('-', '')
+    Write-Output ('OK|' + $hash)
+} catch {
+    $err = $_.Exception
+    while ($null -ne $err.InnerException) { $err = $err.InnerException }
+    Write-Output ('ERROR|' + $stage + '|' + $err.GetType().Name + '|' + $err.HResult)
+} finally {
+    if ($null -ne $sha) { $sha.Dispose() }
+    if ($null -ne $tls) { $tls.Dispose() }
+    if ($null -ne $tcp) { $tcp.Dispose() }
+}
+""".replace("PORT_NUMBER", str(int(port)))
+    try:
+        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {**report, "stage": "probe", "error": type(exc).__name__}
+    output = result.stdout.strip().split("|")
+    if result.returncode == 0 and len(output) == 2 and output[0] == "OK":
+        matches = output[1] == expected
+        return {**report, "stage": "complete" if matches else "identity",
+                "trusted_local_certificate": matches}
+    if (len(output) == 4 and output[0] == "ERROR" and output[1] in {"tcp", "tls", "identity"}
+            and output[2].isascii() and output[2].isalnum()
+            and output[3].lstrip("-").isdigit()):
+        return {**report, "stage": output[1], "error": output[2], "hresult": int(output[3])}
+    return {**report, "stage": "probe", "error": "unexpected_native_probe_result"}
 
 
 def probe_local_http(port: int) -> dict:
@@ -526,6 +611,9 @@ def inspect_redirect_log(path: Path | None) -> dict:
         "armed": "ARMED: sealing to the custom server",
         "not_armed": "not armed:",
         "certificate_hook_failed": "server's certificate must be trusted by the system",
+        "certificate_export_missing": "crypt32!CertVerifyCertificateChainPolicy not found",
+        "certificate_hook_install_failed": "failed to hook CertVerifyCertificateChainPolicy",
+        "certificate_hook_installed": "hooked crypt32!CertVerifyCertificateChainPolicy",
     }
     try:
         with path.open("rb") as stream:
@@ -533,8 +621,11 @@ def inspect_redirect_log(path: Path | None) -> dict:
             stream.seek(max(0, size - 256 * 1024))
             tail = stream.read(256 * 1024).decode("utf-8", errors="replace")
         counts = {name: tail.count(marker) for name, marker in markers.items()}
+        events = ("certificate_export_missing", "certificate_hook_install_failed", "certificate_hook_installed")
+        latest = max(events, key=lambda event: tail.rfind(markers[event]))
         return {"found": True, "tail_truncated": size > 256 * 1024,
-                "marker_counts": counts, "scope": "Historical log tail; not proof of current state."}
+                "marker_counts": counts, "last_certificate_hook_event": latest if counts[latest] else None,
+                "scope": "Historical log tail; not proof of current state."}
     except OSError as exc:
         return {"found": True, "error": type(exc).__name__}
 
@@ -581,14 +672,16 @@ def diagnose_jp_connection(redirect_config: Path | None = None, redirect_log: Pa
     arm_port = int(os.environ.get("UMA_JP_ARM_PORT", "8090"))
     # Independent connections: one success or timeout is not evidence of a
     # stable association with the state of a system proxy.
-    samples = [probe_local_tls(info["port"], SERVER / "certs" / "jp.cert.pem")
-               for _ in range(3)]
+    cert = SERVER / "certs" / "jp.cert.pem"
+    samples = [probe_local_tls(info["port"], cert) for _ in range(3)]
     report = {
         "expected_listener": expected,
         "diagnostic_runtime": {"python": platform.python_version(), "pid": os.getpid()},
         "direct_https": samples[0],
         "direct_https_samples": samples,
         "direct_https_successes": sum(s["http_status"] is not None for s in samples),
+        "default_trust_https": probe_local_tls(info["port"], cert, default_trust=True),
+        "windows_native_tls": probe_windows_tls(info["port"], cert),
         "arming_tcp": {"port": arm_port, "open": local_tcp_open(arm_port),
                        "matches_plugin_default": arm_port == 8090},
         "arming_http": probe_local_http(arm_port),

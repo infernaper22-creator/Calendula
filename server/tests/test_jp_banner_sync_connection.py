@@ -216,6 +216,111 @@ class JPConnectionTests(unittest.TestCase):
                     worker.join()
 
 
+    def test_explicit_and_default_tls_trust_are_distinct(self):
+        launcher = load_module("jp_launcher_trust", ROOT / "server/launcher.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(launcher, "SERVER", root), patch.object(launcher, "ROOT", root):
+                key, cert = launcher.ensure_cert("jp")
+                _, unrelated = launcher.ensure_cert("unrelated")
+            # PEM chain parsing checks only the leaf, not concatenated DER.
+            bundle = root / "bundle.pem"
+            bundle.write_bytes(cert.read_bytes() + unrelated.read_bytes())
+            self.assertEqual(launcher.listener_leaf_der(bundle), launcher.listener_leaf_der(cert))
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(405)
+                    self.end_headers()
+
+                def log_message(self, *_):
+                    pass
+
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            empty = root / "empty-trust-dir"
+            empty.mkdir()
+            with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                server.socket = context.wrap_socket(server.socket, server_side=True)
+                worker = threading.Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    with patch.dict(os.environ, {"SSL_CERT_FILE": str(unrelated), "SSL_CERT_DIR": str(empty)}):
+                        explicit = launcher.probe_local_tls(server.server_port, cert)
+                        default = launcher.probe_local_tls(server.server_port, cert, default_trust=True)
+                    self.assertEqual(explicit["http_status"], 405, explicit)
+                    self.assertEqual(explicit["trust_source"], "configured_pem")
+                    self.assertTrue(default["tcp"], default)
+                    self.assertFalse(default["trusted_local_certificate"], default)
+                    self.assertEqual(default["stage"], "tls")
+                    self.assertEqual(default["error"], "SSLCertVerificationError")
+                    self.assertIn("verify_code", default)
+                    with patch.dict(os.environ, {"SSL_CERT_FILE": str(cert), "SSL_CERT_DIR": str(empty)}):
+                        default = launcher.probe_local_tls(server.server_port, bundle, default_trust=True)
+                    self.assertEqual(default["http_status"], 405, default)
+                    self.assertEqual(default["trust_source"], "python_default_context")
+                finally:
+                    server.shutdown()
+                    worker.join()
+
+    def test_windows_native_tls_result_is_strict_and_bounded(self):
+        import hashlib
+        import subprocess
+        from types import SimpleNamespace
+        launcher = load_module("jp_launcher_native", ROOT / "server/launcher.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(launcher, "SERVER", root), patch.object(launcher, "ROOT", root):
+                _, cert = launcher.ensure_cert("jp")
+            expected = hashlib.sha256(launcher.listener_leaf_der(cert)).hexdigest().upper()
+            exe = root / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            with patch.object(launcher, "WINDOWS", False):
+                self.assertFalse(launcher.probe_windows_tls(8444, cert)["available"])
+            with patch.object(launcher, "WINDOWS", True), patch.dict(os.environ, {"SystemRoot": str(root)}):
+                with patch.object(launcher.subprocess, "run", return_value=SimpleNamespace(
+                        returncode=0, stdout="OK|" + expected)) as run:
+                    report = launcher.probe_windows_tls(8444, cert)
+                    self.assertTrue(report["trusted_local_certificate"], report)
+                    self.assertEqual(report["stage"], "complete")
+                    args, kwargs = run.call_args
+                    self.assertIn("-NoProfile", args[0])
+                    self.assertIn("AuthenticateAsClient('127.0.0.1')", args[0][-1])
+                    self.assertNotIn("RemoteCertificateValidationCallback", args[0][-1])
+                    self.assertEqual(kwargs["timeout"], 10)
+                with patch.object(launcher.subprocess, "run", return_value=SimpleNamespace(
+                        returncode=0, stdout="OK|" + "0" * 64)):
+                    report = launcher.probe_windows_tls(8444, cert)
+                    self.assertFalse(report["trusted_local_certificate"])
+                    self.assertEqual(report["stage"], "identity")
+                with patch.object(launcher.subprocess, "run", return_value=SimpleNamespace(
+                        returncode=0, stdout="ERROR|tls|AuthenticationException|-2146233087")):
+                    report = launcher.probe_windows_tls(8444, cert)
+                    self.assertFalse(report["trusted_local_certificate"])
+                    self.assertEqual(report["stage"], "tls")
+                    self.assertEqual(report["error"], "AuthenticationException")
+                with patch.object(launcher.subprocess, "run", side_effect=subprocess.TimeoutExpired("probe", 10)):
+                    self.assertEqual(launcher.probe_windows_tls(8444, cert)["error"], "TimeoutExpired")
+
+    def test_redirect_log_distinguishes_certificate_hook_failures(self):
+        launcher = load_module("jp_launcher_cert_log", ROOT / "server/launcher.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hachimi.log"
+            path.write_text(
+                "crypt32!CertVerifyCertificateChainPolicy not found; the server's certificate must be trusted by the system\n"
+                "hooked crypt32!CertVerifyCertificateChainPolicy (only the configured server's name is affected)\n"
+                "failed to hook CertVerifyCertificateChainPolicy; the server's certificate must be trusted by the system\n",
+                encoding="utf-8")
+            report = launcher.inspect_redirect_log(path)
+            counts = report["marker_counts"]
+            self.assertEqual(counts["certificate_hook_failed"], 2)
+            self.assertEqual(counts["certificate_export_missing"], 1)
+            self.assertEqual(counts["certificate_hook_installed"], 1)
+            self.assertEqual(counts["certificate_hook_install_failed"], 1)
+            self.assertEqual(report["last_certificate_hook_event"], "certificate_hook_install_failed")
+            self.assertNotIn("crypt32!", str(report))
+
     def test_redirect_config_matches_plugin_utf8_and_empty_assignment(self):
         launcher = load_module("jp_launcher_cfg", ROOT / "server/launcher.py")
         with tempfile.TemporaryDirectory() as tmp:

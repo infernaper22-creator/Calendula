@@ -16,6 +16,8 @@
 
 **Transporte JP (base `769e7e5`):** se actualizan fichas del lector de configuración, resumen redaccionado del log, observación HTTP JP (ASGI y side channel) y sus pruebas. 40 pruebas focalizadas superadas; el cliente Windows y Fiddler no se ejecutaron. No se modifican hooks, TLS ni transporte de juego. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#client-side-transport-follow-up-2026-12-27-base-769e7e5).
 
+**Confianza TLS JP (base `ac1e0b7`):** se actualizan fichas del diagnóstico TLS explícito/predeterminado, prueba nativa de Windows, resumen de fallos del hook y pruebas. 43 pruebas focalizadas superadas; negociación nativa probada mediante mocks, no Windows real. El hook y los mecanismos de seguridad del cliente no se modifican. Ver [guía JP](../../server/CONFIG_GUIDE_JP.md#tls-trust-follow-up-2026-12-27-base-ac1e0b7).
+
 ## Uso mínimo (agentes y desarrolladores)
 
 1. Leer [README.md](README.md) y [coverage.json](index/coverage.json); comprobar si los blobs fuente cambiaron desde el commit base. Un commit solo documental no invalida el índice.

@@ -446,3 +446,108 @@ native hooks and real arming exchange were not executed here; the full
 JP app still requires the unavailable lz4 dependency. This update
 corrects diagnostic defects and adds observability, not a confirmed
 client connectivity repair.
+
+### TLS trust follow-up (2026-12-27, base ac1e0b7)
+
+The owner's A/B trace shows arming at 12:29:54 (200, no HTTPS
+POST), then at 12:30:36 (200, followed by six HTTPS POST responses
+with status 200 across the successful Fiddler session). Further arming
+requests at 12:30:49 and 12:30:56 also returned 200. The diagnostic
+GET / samples completed in 18, 6 and 6 ms. The log-tail summary has
+one JP plugin-load marker, one POST hook installation marker, one
+first redirect marker, one armed marker, and one certificate-hook
+failure marker. The configuration is reported enabled and matches
+the listener, without BOM. The latest report was collected with
+Fiddler enabled; the marker counts are historical, not tied to the
+failing client process.
+
+Source review of `plugin/hachimi_redirect/src/lib.rs`: the certificate
+hook is **not** an IL2CPP method. Both regions call
+`install_cert_hook`, which resolves the Windows native
+`crypt32!CertVerifyCertificateChainPolicy`; the existing signature
+uses the system ABI and the arguments of the Win32 API. The managed
+POST hook is a separate installation. The existing certificate path
+can override policy errors; repairing or expanding that behavior
+would not be a valid TLS trust fix. This patch leaves the DLL and
+all client-side security/transport code unchanged.
+
+Microsoft's API documents that the function return value indicates
+whether the policy could be evaluated, not whether the certificate
+passed; certificate policy results are reported separately in the
+status structure. The two failure log branches (export resolution
+or interception failure) previously collapsed into the same
+diagnostic marker. The summary now distinguishes them and reports
+the last certificate hook event in the bounded log tail, still
+without exposing raw log lines.
+
+References:
+- https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certverifycertificatechainpolicy
+- https://docs.python.org/3/library/ssl.html#ssl.SSLContext.load_default_certs
+- https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslstream.authenticateasclient
+
+The launcher generates a self-signed public certificate valid for
+the local addresses. It does not install a trust anchor. The old
+HTTPS check supplied that certificate to Python's SSL context as an
+explicit trust input; it could therefore succeed independently of
+Windows' normal certificate trust. A regression now demonstrates
+that the very same listener can return 405 with explicit trust, yet
+fail certificate verification with default trust. This proves a
+diagnostic gap, not that the owner's Windows certificate is rejected.
+
+Run the existing command with Fiddler closed and the same JP server
+running; no server restart or DLL replacement is needed:
+
+```powershell
+.\start-jp.ps1 --diagnose-jp-connection
+```
+
+New fields:
+- `direct_https.trust_source=configured_pem`: explicit local trust,
+  retaining hostname and exact certificate identity checks.
+- `default_trust_https`: normal Python default trust context,
+  including Windows stores on Windows and applicable OpenSSL defaults.
+  Certificate verification errors report the verification code/message.
+- `windows_native_tls`: standard Windows/.NET SslStream handshake
+  to loopback with default certificate validation, no callback,
+  followed by exact leaf comparison. No HTTP request. The child
+  process is bounded to 10 seconds; native availability/failures are
+  separately reported. It is not a probe of Unity or its in-process
+  hooks. Normal OS certificate chain processing remains enabled.
+- `redirect_log.last_certificate_hook_event`: last recognized
+  certificate-hook status in the bounded log tail, not current process
+  proof. The counts distinguish missing export, failed installation,
+  and successful installation.
+
+The PEM identity comparison now explicitly selects the leaf, allowing
+a certificate file with intermediate certificates rather than treating
+a complete PEM chain as one DER object.
+
+| Explicit PEM | Default/native TLS | Interpretation |
+| --- | --- | --- |
+| succeeds | verification fails | Local listener is reachable but its certificate is not accepted by that normal trust path. |
+| succeeds | native succeeds | The native probe accepts the same leaf; a client-specific failure remains possible. |
+| succeeds | native unavailable or times out | No native trust conclusion. |
+| fails | any | Check certificate/endpoint identity and listener configuration first. |
+
+A legitimate deployment uses a certificate for the exact local endpoint
+issued by a development PKI whose trust the owner or administrator has
+explicitly approved. The launcher already reuses the JP pair in
+`server/certs/jp.cert.pem` and `server/certs/jp.key.pem`, so an existing
+approved certificate chain and matching private key may be supplied by
+the owner without touching Global's separate pair. Back up the existing
+JP pair before any manual replacement. Keep the private key local; do
+not commit it. The certificate must be valid for the loopback IP,
+within its validity period, and suitable for server authentication.
+Never install an unknown root, disable certificate verification,
+accept mismatched identities or use a game-specific verification
+bypass. No trust store or certificates are changed automatically by this
+diagnostic or patch.
+
+Validation: 43 focused JP tests passed with isolated scratch data and
+the real repository master where applicable. A synthetic TLS listener
+reproduced explicit-trust success, default-trust rejection, then
+default-trust success with a deliberately selected temporary CA input.
+Native probe output handling, rejection, identity mismatch, timeout and
+certificate log marker distinction were tested with mocks. Windows/.NET,
+actual Hachimi DLL, Fiddler and the game client were not executed here;
+the definitive cause of the owner's failure is still unconfirmed.
